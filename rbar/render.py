@@ -1124,6 +1124,10 @@ class BarRenderer:
             # 未知类型（手改工程/旧数据）也要能画，不能 AttributeError
             st = NoteStyle(key=n.type, name=n.type)
         y = self.lane_y(n.lane, h) if n is not None else h * 0.5
+        if bool(getattr(js, "dia_below", False)):
+            # 以横向中轴线（h/2）为轴镜像到下方，距离不变；
+            # 已经在中轴线下方时保持不变（不会反过来跳到上面）
+            y = h * 0.5 + abs(y - h * 0.5)
         # 判定点大小只由判定点自身设置决定，不能跟着当前音符类型的 size 变。
         base_r = 0.5 * float(self.rs.note_size) * self.content_h(h)
         r = base_r * float(js.idle_scale)
@@ -1215,9 +1219,11 @@ class BarRenderer:
         x_lo, x_hi = -pad, w + pad
         speed = self.speed(w)
         # 每种类型只解析一次颜色 / 只建一次画笔
-        sig = tuple((k, s.color, s.outline, round(float(s.size), 4), round(float(s.glow), 4))
+        sig = tuple((k, s.color, s.outline, round(float(s.size), 4), round(float(s.glow), 4),
+                     round(float(s.outline_w), 4))
                     for k, s in th.styles.items()) + (
             gs.mode, gs.shape, gs.color, gs.outline, float(gs.size), round(float(gs.alpha), 4),
+            round(float(getattr(gs, "outline_w", 1.0)), 4),
         )
         if sig != self._style_sig:
             self._style_cache.clear()
@@ -1432,13 +1438,14 @@ class BarRenderer:
         p.setPen(Qt.NoPen)
         p.setBrush(QBrush(fill))
         p.drawPath(path)
-        ow = max(0.8, float(st.outline_w) * rr * 2.0)
-        pen = QPen(qc(st.outline, min(1.0, alpha)))
-        pen.setWidthF(ow)
-        pen.setJoinStyle(Qt.RoundJoin)
-        p.setPen(pen)
-        p.setBrush(Qt.NoBrush)
-        p.drawPath(path)
+        ow = float(st.outline_w) * rr * 2.0
+        if ow > 0.05:
+            pen = QPen(qc(st.outline, min(1.0, alpha)))
+            pen.setWidthF(ow)
+            pen.setJoinStyle(Qt.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(path)
         if abs(angle) > 0.01:
             p.restore()
 

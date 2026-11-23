@@ -106,6 +106,7 @@ class JudgeStyle:
     mini_color: str = "#ffffff"
     mini_size: float = 0.45       # 相对判定菱形半径（0 = 不显示）
     mini_alpha: float = 0.85
+    dia_below: bool = False       # 判定菱形镜像到横向中轴线下方（仅菱形式）
     # ---------------------------------------------------------------- 哑铃样式
     # mode = "dumbbell" 时启用：上下两个圆点 + 细竖杆 + 沿杆上下滑动的横胶囊。
     # 几何全部以 **Beat 中轴（音符所在的那一行）为原点、相对条高 h** 表达，

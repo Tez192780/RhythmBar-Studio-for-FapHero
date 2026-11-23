@@ -23,6 +23,8 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from rbar.demo import make_demo_project  # noqa: E402
 from rbar.exporter import render_frame_image  # noqa: E402
+from rbar.model import Note  # noqa: E402
+from rbar.model import Note  # noqa: E402
 from rbar.render import BarRenderer  # noqa: E402
 from rbar.theme import GhostStyle, NoteStyle  # noqa: E402
 
@@ -169,6 +171,62 @@ def main() -> int:
     check("灰块描边宽度倍率 0 → 无描边", abs(float(gst0.outline_w)) < 1e-9, f"{gst0.outline_w}")
     check("灰块描边宽度倍率 2 → 描边加粗一倍", abs(float(gst2.outline_w) - 2.0) < 1e-9,
           f"{gst2.outline_w}")
+
+    # ---------------------------------------------------------- 6) 大菱形下移
+    # 直接画判定点：把轨道固定在 y=60（中轴线上方），验证镜像到 y=140
+    from PySide6.QtGui import QColor, QImage, QPainter
+
+    def judge_span(below: bool):
+        p_ = build(notes=True, dia_below=below, window_ms=1200.0)
+        p_.chart.notes = [Note(t=5300.0, lane=0, type="cyan")]
+        p_.chart.sort()
+        canvas = QImage(W, H, QImage.Format_ARGB32)
+        canvas.fill(QColor(0, 0, 0, 0))
+        painter = QPainter(canvas)
+        rend = BarRenderer(p_)
+        rend.lane_y = lambda lane, h: 60.0        # 固定轨道位置
+        rend._draw_judge_diamond(painter, W, H, 5000.0)
+        painter.end()
+        ys = [y for y in range(H) for x in range(JX - 40, JX + 41)
+              if canvas.pixelColor(x, y).alpha() > 200]
+        return (min(ys), max(ys)) if ys else None
+
+    off_s = judge_span(False)
+    on_s = judge_span(True)
+    check("默认判定菱形在轨道位置（中轴线上方）",
+          off_s is not None and off_s[1] < 100, str(off_s))
+    check("开启后镜像到横向中轴线下方", on_s is not None and on_s[0] > 100, str(on_s))
+    check("镜像前后距离一致",
+          bool(off_s and on_s) and abs((100 - (off_s[0] + off_s[1]) / 2)
+                                       - ((on_s[0] + on_s[1]) / 2 - 100)) < 4,
+          f"{off_s} → {on_s}")
+
+    # ---------------------------------------------------------- 7) 灰块描边真正生效
+    def ghost_dark(ow: float) -> int:
+        p_ = build(notes=False, post_speed=1.0)
+        p_.theme.judge.idle = False
+        gs = p_.theme.ghost
+        gs.mode = "square"
+        gs.shape = "square"
+        gs.size = 0.82
+        gs.fade_s = 10.0
+        gs.delay_ms = 0.0
+        gs.outline_w = ow
+        p_.chart.notes = [Note(t=4000.0, lane=0, type="cyan")]
+        p_.chart.sort()
+        img_ = render_frame_image(p_, 4400.0, W, H, 1)
+        n = 0
+        for y in range(H):
+            for x in range(0, JX - 20):
+                r, g, b, a = rgb(img_, x, y)
+                if a > 150 and r < 90 and g < 90 and b < 110:
+                    n += 1
+        return n
+
+    g0, g1, g3 = ghost_dark(0.0), ghost_dark(1.0), ghost_dark(3.0)
+    check("灰块描边宽度 0 → 完全没有描边", g0 == 0, f"{g0}px")
+    check("灰块描边宽度 1 → 有描边", g1 > 200, f"{g1}px")
+    check("灰块描边宽度 3 → 明显更粗", g3 > g1 * 2.2, f"{g1}px → {g3}px")
 
     print()
     if failures:

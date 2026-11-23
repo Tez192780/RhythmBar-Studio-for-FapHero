@@ -195,6 +195,7 @@ _TABLE: dict[str, tuple[str, str]] = {
     "小菱形大小": ("小さい菱形の大きさ", "Small diamond size"),
     "小菱形透明度": ("小さい菱形の不透明度", "Small diamond opacity"),
     "描边宽度": ("縁取り太さ", "Outline width"),
+    "大菱形移到中轴线下方": ("大きい菱形を中軸線の下へ", "Move big diamond below the axis"),
     "抖动频率": ("振動の周波数", "Shake frequency"),
     "抖动时长": ("振動の長さ", "Shake duration"),
     "描边颜色": ("輪郭色", "Outline color"),
