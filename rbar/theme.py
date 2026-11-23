@@ -96,6 +96,16 @@ class JudgeStyle:
     image: str = ""               # 自定义图像皮肤；空 = 使用 shape
     flash_ms: float = 260.0       # 命中后染色闪烁持续多久
     tint: float = 0.92            # 染色强度 0~1
+    glow_radius: float = 1.85     # 光晕半径倍率（× 判定菱形半径）
+    idle_alpha: float = 1.0       # 判定菱形整体透明度
+    dia_outline_w: float = 0.17   # 判定菱形描边宽度（× 半径，0 = 无描边）
+    dia_outline_color: str = ""   # 描边色；空 = 跟随音符类型的描边色
+    dia_outline_alpha: float = 1.0  # 描边透明度
+    # 小菱形：叠在判定菱形之上、音符之下
+    mini: bool = False
+    mini_color: str = "#ffffff"
+    mini_size: float = 0.45       # 相对判定菱形半径（0 = 不显示）
+    mini_alpha: float = 0.85
     # ---------------------------------------------------------------- 哑铃样式
     # mode = "dumbbell" 时启用：上下两个圆点 + 细竖杆 + 沿杆上下滑动的横胶囊。
     # 几何全部以 **Beat 中轴（音符所在的那一行）为原点、相对条高 h** 表达，
@@ -175,6 +185,7 @@ class GhostStyle:
     outline: str = "#141a20"
     alpha: float = 0.9
     size: float = 0.82
+    outline_w: float = 1.0        # 灰块描边宽度倍率（× 音符描边宽度，0 = 无描边）
     fade_s: float = 0.55          # 越过判定点后多少秒彻底消失（0 = 不消失）
     delay_ms: float = 0.0         # 命中后先保持原样多久，再变残影（0 = 命中瞬间开始）
     morph_ms: float = 180.0       # 从原音符旋转/渐变到残影形状的过渡时长

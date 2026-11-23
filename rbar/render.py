@@ -1141,11 +1141,10 @@ class BarRenderer:
             p.drawEllipse(QPointF(jx, y), rr, rr)
         fill = qc(js.idle_color) if st is None or k <= 0 else mix(qc(js.idle_color), qc(st.color), k)
         if k > 0.02:
-            # 光晕：横向略长、纵向收紧到音符行内；衰减更快，且外圈用同色透明。
-            # 旧实现是 r*2.4 的正圆 + 外圈 idle_color 透明，会在青色光斑外面留一圈
-            # 发白的硬边，看起来像一块纯色圆盘，还会溢出 Beat 行之外。
-            glow_rx = r * 1.85
-            glow_ry = min(r * 1.25, max(r * 0.9, h * 0.26))
+            # 光晕：横向略长、纵向收紧（椭圆），衰减快，外圈用同色透明。
+            # 半径由「光晕半径倍率」控制，默认 1.85×判定菱形半径。
+            glow_rx = max(0.5, float(getattr(js, "glow_radius", 1.85))) * r
+            glow_ry = glow_rx * 0.676
             a0 = 0.46 * k * float(js.glow)
             gcol = st.color if st is not None else js.idle_color
             g = QRadialGradient(QPointF(jx, y), glow_rx)
@@ -1158,22 +1157,41 @@ class BarRenderer:
             p.drawEllipse(QPointF(jx, y), glow_rx, glow_ry)
         rr = r * (1.0 + 0.26 * k)
         pm = self._pixmap(getattr(js, "image", ""))
+        idle_alpha = max(0.0, min(1.0, float(getattr(js, "idle_alpha", 1.0))))
         if pm is not None:
             p.save()
+            p.setOpacity(idle_alpha)
             p.drawPixmap(self._image_rect(jx, y, rr * 2.0, pm),
                          pm, QRectF(pm.rect()))
             p.restore()
         else:
             path = shape_path(jx, y, rr, getattr(js, "shape", "diamond"))
+            p.save()
+            p.setOpacity(idle_alpha)
             p.setPen(Qt.NoPen)
             p.setBrush(QBrush(fill))
             p.drawPath(path)
-            outline = st.outline if st is not None else "#141a20"
-            pen = QPen(qc(outline), max(0.9, rr * 0.17))
-            pen.setJoinStyle(Qt.RoundJoin)
-            p.setPen(pen)
-            p.setBrush(Qt.NoBrush)
-            p.drawPath(path)
+            ow_scale = max(0.0, float(getattr(js, "dia_outline_w", 0.17)))
+            ow_alpha = max(0.0, min(1.0, float(getattr(js, "dia_outline_alpha", 1.0))))
+            if ow_scale > 0.001 and ow_alpha > 0.001:
+                oc = str(getattr(js, "dia_outline_color", "") or "")
+                if not oc:
+                    oc = st.outline if st is not None else "#141a20"
+                pen = QPen(qc(oc, ow_alpha), max(0.9, rr * ow_scale))
+                pen.setJoinStyle(Qt.RoundJoin)
+                p.setPen(pen)
+                p.setBrush(Qt.NoBrush)
+                p.drawPath(path)
+            p.restore()
+        # 小菱形：叠在判定菱形之上、音符之下（本函数在音符之前绘制）
+        mini = bool(getattr(js, "mini", False))
+        mini_size = max(0.0, float(getattr(js, "mini_size", 0.45)))
+        mini_alpha = max(0.0, min(1.0, float(getattr(js, "mini_alpha", 0.85))))
+        if mini and mini_size > 0.001 and mini_alpha > 0.001:
+            mpath = shape_path(jx, y, r * mini_size, "diamond")
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(qc(str(getattr(js, "mini_color", "#ffffff")), mini_alpha)))
+            p.drawPath(mpath)
 
     # ----------------------------------------------------------------- 音符
     def _visible(self, t_ms: float, w: float) -> list[Note]:
@@ -1328,7 +1346,8 @@ class BarRenderer:
                 shape=gs.shape,
                 color=gs.color,
                 outline=gs.outline,
-                outline_w=st.outline_w,
+                # 灰块的描边宽度 = 音符描边宽度 × 残影自己的倍率（0 = 无描边）
+                outline_w=max(0.0, float(getattr(gs, "outline_w", 1.0))) * float(st.outline_w),
                 size=1.0,
                 glow=0.0,
             )
