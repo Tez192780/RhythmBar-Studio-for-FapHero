@@ -1240,13 +1240,13 @@ class BarRenderer:
                     if morph_s > 0 and elapsed < morph_s:
                         u = max(0.0, min(1.0, elapsed / morph_s))
                         u = u * u * (3.0 - 2.0 * u)
-                        angle = 90.0 * u
-                        # 原音符旋转并淡出，灰块旋转并淡入，中间是两者叠加
+                        angle = self._morph_angle(st, gst, u)
+                        # 原音符旋转并淡出，灰块淡入。
+                        # 灰块自己不旋转：否则 morph 结束时会从 90° 跳回 0°。
                         self._draw_note(p, st, x, y, r, alpha * (1.0 - u),
                                         1.0 + 0.06 * u, 0.18 * (1.0 - u), angle=angle)
                         self._draw_note(p, gst, x, y, r * float(gs.size),
-                                        alpha * u * float(gs.alpha), 1.0, 0.0,
-                                        angle=angle)
+                                        alpha * u * float(gs.alpha), 1.0, 0.0)
                     else:
                         self._draw_note(p, gst, x, y, r * float(gs.size),
                                         alpha * float(gs.alpha), 1.0, 0.0)
@@ -1296,6 +1296,20 @@ class BarRenderer:
         win = max(1.0, float(js.window_ms))
         k = max(0.0, 1.0 - abs(t_ms - n.t) / win)
         self._draw_note(p, st, x, y, r, 1.0, 1.0 + 0.14 * k, 0.22 * k)
+
+    def _morph_angle(self, st: NoteStyle, gst: NoteStyle, u: float) -> float:
+        """命中→残影的过渡旋转角度。
+
+        只有「音符」和「残影」形状不同的时候才转（原设计是用 90° 旋转做形变）。
+        形状相同时（例如菱形 → 菱形）绝对不能再转：菱形虽然 90° 对称看不出来，
+        但六边形 / 星形 / 三角形这类不对称形状会被转歪，而且用户会看到多余的动作。
+        用图片皮肤时同样不转。
+        """
+        if getattr(st, "image", "") or getattr(gst, "image", ""):
+            return 0.0
+        if str(getattr(st, "shape", "")) == str(getattr(gst, "shape", "")):
+            return 0.0
+        return 90.0 * max(0.0, min(1.0, float(u)))
 
     def _ghost_style(self, gs: GhostStyle, st: NoteStyle) -> NoteStyle:
         c = self._style_cache.get("__ghost__")
