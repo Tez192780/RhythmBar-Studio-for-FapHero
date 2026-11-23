@@ -1131,22 +1131,31 @@ class BarRenderer:
         if n is not None and js.flash and 0.0 <= dt <= float(js.flash_ms):
             k = 1.0 - dt / max(1.0, float(js.flash_ms))
             k *= max(0.0, min(1.0, float(js.tint)))
-        # 命中瞬间的扩散圈
+        # 命中瞬间的扩散圈：只在判定点附近轻轻一圈，不要撑到 Beat 行之外
         if k > 0.02 and js.ring and st is not None:
-            rr = r * (1.0 + 1.6 * (1.0 - k))
-            pen = QPen(qc(st.color, 0.55 * k))
-            pen.setWidthF(max(1.0, r * 0.18 * k))
+            rr = r * (1.0 + 1.0 * (1.0 - k))
+            pen = QPen(qc(st.color, 0.45 * k))
+            pen.setWidthF(max(1.0, r * 0.12 * k))
             p.setPen(pen)
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(QPointF(jx, y), rr, rr)
         fill = qc(js.idle_color) if st is None or k <= 0 else mix(qc(js.idle_color), qc(st.color), k)
         if k > 0.02:
-            g = QRadialGradient(QPointF(jx, y), r * 2.4)
-            g.setColorAt(0.0, qc(st.color if st is not None else js.idle_color, 0.35 * k * float(js.glow)))
-            g.setColorAt(1.0, qc(js.idle_color, 0.0))
+            # 光晕：横向略长、纵向收紧到音符行内；衰减更快，且外圈用同色透明。
+            # 旧实现是 r*2.4 的正圆 + 外圈 idle_color 透明，会在青色光斑外面留一圈
+            # 发白的硬边，看起来像一块纯色圆盘，还会溢出 Beat 行之外。
+            glow_rx = r * 1.85
+            glow_ry = min(r * 1.25, max(r * 0.9, h * 0.26))
+            a0 = 0.46 * k * float(js.glow)
+            gcol = st.color if st is not None else js.idle_color
+            g = QRadialGradient(QPointF(jx, y), glow_rx)
+            g.setColorAt(0.0, qc(gcol, a0))
+            g.setColorAt(0.45, qc(gcol, a0 * 0.55))
+            g.setColorAt(0.78, qc(gcol, a0 * 0.18))
+            g.setColorAt(1.0, qc(gcol, 0.0))
             p.setPen(Qt.NoPen)
             p.setBrush(QBrush(g))
-            p.drawEllipse(QPointF(jx, y), r * 2.4, r * 2.4)
+            p.drawEllipse(QPointF(jx, y), glow_rx, glow_ry)
         rr = r * (1.0 + 0.26 * k)
         pm = self._pixmap(getattr(js, "image", ""))
         if pm is not None:
