@@ -861,7 +861,12 @@ class StylePanel(QWidget):
             "哑铃式：上下两个圆点 + 竖杆 + 一根随 Beat 上下滑动的长条，"
             "到达最低点时正好是 Beat 命中判定区的瞬间")
         self.cb_judge_mode.currentIndexChanged.connect(self._apply)
+        self.cb_judge_mode.currentIndexChanged.connect(self._apply_visibility)
         f2.addRow("判定点样式", self.cb_judge_mode)
+        self.chk_show_all = QCheckBox("显示全部选项（默认关闭；排查/查漏补缺时打开）")
+        self.chk_show_all.setToolTip("关闭时只显示当前判定区样式相关的选项，避免误调无关参数")
+        self.chk_show_all.toggled.connect(self._apply_visibility)
+        f2.addRow("", self.chk_show_all)
         self.sl_jline = FloatSlider(0.0, 1.0, js.line_alpha, 0.01, 2)
         self.sl_jline.valueChanged.connect(self._apply)
         self.sl_jw = FloatSlider(0.0, 0.2, js.line_w, 0.005, 3)
@@ -1084,7 +1089,10 @@ class StylePanel(QWidget):
         f2b.addRow("抖动时长", self.sl_db_shakedur)
         f2b.addRow("描边颜色", _row(self.btn_dboutline, self.chk_dboutline_auto))
         f2b.addRow("描边宽度/透明度", _row(self.sl_dboutw, self.sl_dbouta))
+        self.box_db = box2b
         root.addWidget(box2b)
+
+        self._collect_mode_rows(f2)
 
         ax = self.doc.project.theme.axis
         box2c = QGroupBox("横向中轴线（基础设置，所有判定区样式都生效）")
@@ -1472,6 +1480,57 @@ class StylePanel(QWidget):
         self.doc.touch("读取判定区分段")
         self.changed.emit()
         QMessageBox.information(self, tr("已读取"), trf("读入 {n} 个判定区分段", n=n))
+
+    # ------------------------------------------------- 判定区选项按样式过滤
+    def _collect_mode_rows(self, form) -> None:
+        """把「只跟菱形有关」的行记录下来，切换样式时隐藏/显示。"""
+        diamond_widgets = [
+            self.chk_idle, self.cb_judge_shape, self.btn_judge_img, self.btn_judge_clear, self.lbl_judge_img,
+            self.btn_idle, self.sl_idle_scale, self.sl_idle_alpha,
+            self.sl_dia_ow, self.btn_dia_oc, self.chk_dia_oc_follow, self.sl_dia_oa,
+            self.chk_dia_below, self.chk_mini, self.btn_mini,
+            self.sl_mini_size, self.sl_mini_alpha,
+            self.chk_pulse, self.sl_pulse, self.chk_ring, self.sl_glow, self.sl_glow_r,
+            self.sl_jline, self.sl_jw,
+        ]
+        diamond_ids = {id(w) for w in diamond_widgets}
+        self._diamond_rows = []
+        for i in range(form.rowCount()):
+            field = form.itemAt(i, QFormLayout.FieldRole)
+            label = form.itemAt(i, QFormLayout.LabelRole)
+            fw = field.widget() if field is not None else None
+            if fw is None:
+                continue
+            hit = id(fw) in diamond_ids
+            if not hit:
+                # 组合行：字段是一个容器，看它内部有没有菱形控件
+                for w in diamond_widgets:
+                    try:
+                        if fw.isAncestorOf(w):
+                            hit = True
+                            break
+                    except Exception:
+                        pass
+            if hit:
+                lw = label.widget() if label is not None else None
+                self._diamond_rows.append((lw, fw))
+        self._apply_visibility()
+
+    def _apply_visibility(self, *_) -> None:
+        """只显示当前样式相关的选项；勾了「显示全部」就全显示。"""
+        rows = getattr(self, "_diamond_rows", None)
+        if not rows:
+            return
+        show_all = self.chk_show_all.isChecked()
+        is_diamond = str(self.cb_judge_mode.currentData() or "diamond") == "diamond"
+        for lw, fw in rows:
+            vis = show_all or is_diamond
+            if lw is not None:
+                lw.setVisible(vis)
+            fw.setVisible(vis)
+        box_db = getattr(self, "box_db", None)
+        if box_db is not None:
+            box_db.setVisible(show_all or not is_diamond)
 
     def _sync_cap_split(self) -> None:
         """勾了「分模式设置胶囊膨胀」才允许单独调 A/B/C 的膨胀倍率。"""

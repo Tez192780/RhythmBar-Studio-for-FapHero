@@ -192,6 +192,31 @@ def main() -> int:
     check("勾选后中轴线盖在菱形之上（中心是轴线红色）",
           on_px[0] > 200 and on_px[1] < 80 and on_px[2] < 80, str(on_px))
 
+    # 中轴线只压大菱形，不能把小菱形也盖住
+    def mini_and_big_pixel(below: bool):
+        p_ = build(notes=False, dia_below=below)
+        ax = p_.theme.axis
+        ax.enabled = True
+        ax.width = 0.10
+        ax.color = "#ff0000"
+        ax.alpha = 1.0
+        ax.outline_w = 0.0
+        js_ = p_.theme.judge
+        js_.idle_color = "#ffffff"
+        js_.mini = True
+        js_.mini_color = "#00ff00"
+        js_.mini_size = 0.5
+        js_.mini_alpha = 1.0
+        img_ = render_frame_image(p_, 5000.0, W, H, 1)
+        return (rgb(img_, JX, H // 2),          # 小菱形中心
+                rgb(img_, JX + 25, H // 2))     # 大菱形内、小菱形外
+
+    mini_px, big_px = mini_and_big_pixel(True)
+    check("勾选后小菱形仍然盖在中轴线之上（中心还是小菱形绿色）",
+          mini_px[1] > 200 and mini_px[0] < 90 and mini_px[2] < 90, str(mini_px))
+    check("同一帧里大菱形确实被中轴线盖住（红）",
+          big_px[0] > 200 and big_px[1] < 80 and big_px[2] < 80, str(big_px))
+
     # ---------------------------------------------------------- 7) 灰块描边真正生效
     def ghost_dark(ow: float) -> int:
         p_ = build(notes=False, post_speed=1.0)

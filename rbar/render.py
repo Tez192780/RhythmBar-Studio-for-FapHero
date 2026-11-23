@@ -267,9 +267,21 @@ class BarRenderer:
 
         pre = [(s, o) for s, o in layers if not is_dumbbell(s)]
         post = [(s, o) for s, o in layers if is_dumbbell(s)]
-        self._draw_judge_layers(p, w, h, t_ms, pre)
+        self._draw_judge_layers(p, w, h, t_ms, pre, draw_mini=not defer_axis)
         if defer_axis:
             self._draw_axis(p, w, h, alpha_scale=axis_alpha)
+            # 中轴线只压大菱形：小菱形补画在轴线之上
+            orig_judge = self.th.judge
+            try:
+                for style, op in pre:
+                    if op <= 0.002:
+                        continue
+                    self.th.judge = style
+                    p.setOpacity(max(0.0, min(1.0, op)))
+                    self._draw_judge_mini(p, w, h, t_ms)
+            finally:
+                self.th.judge = orig_judge
+                p.setOpacity(1.0)
         note_alpha = dip if scope == "all" else 1.0
         if note_alpha < 0.999:
             p.setOpacity(max(0.0, note_alpha))
@@ -341,7 +353,7 @@ class BarRenderer:
         return 1.0
 
     def _draw_judge_layers(self, p: QPainter, w: float, h: float, t_ms: float,
-                           layers: list[tuple[object, float]]) -> None:
+                           layers: list[tuple[object, float]], draw_mini: bool = True) -> None:
         """按层画判定区；每层临时把 theme.judge 指向该段样式（绘制代码都读这个字段）。"""
         if not layers:
             return
@@ -352,7 +364,7 @@ class BarRenderer:
                     continue
                 self.th.judge = style
                 p.setOpacity(max(0.0, min(1.0, op)))
-                self._draw_judge(p, w, h, t_ms)
+                self._draw_judge(p, w, h, t_ms, draw_mini=draw_mini)
         finally:
             self.th.judge = orig
             p.setOpacity(1.0)
@@ -731,7 +743,8 @@ class BarRenderer:
         accent = 1.0 if abs((math.floor(b) % 4)) < 1e-6 else 0.55
         return decay * accent * max(0.0, min(1.0, float(js.pulse_strength)))
 
-    def _draw_judge(self, p: QPainter, w: float, h: float, t_ms: float) -> None:
+    def _draw_judge(self, p: QPainter, w: float, h: float, t_ms: float,
+                    draw_mini: bool = True) -> None:
         js: JudgeStyle = self.th.judge
         if str(getattr(js, "mode", "diamond")) == "dumbbell":
             self._draw_judge_dumbbell(p, w, h, t_ms)
@@ -1131,7 +1144,8 @@ class BarRenderer:
             p.drawEllipse(QPointF(jx, cap_y), rad, rad)
         p.restore()
 
-    def _draw_judge_diamond(self, p: QPainter, w: float, h: float, t_ms: float) -> None:
+    def _draw_judge_diamond(self, p: QPainter, w: float, h: float, t_ms: float,
+                            draw_mini: bool = True) -> None:
         """常驻的 45° 灰白菱形；音符命中后按该音符颜色闪一下。"""
         js: JudgeStyle = self.th.judge
         if not js.idle:
@@ -1203,14 +1217,30 @@ class BarRenderer:
                 p.drawPath(path)
             p.restore()
         # 小菱形：叠在判定菱形之上、音符之下（本函数在音符之前绘制）
-        mini = bool(getattr(js, "mini", False))
+        # draw_mini=False 时延后到中轴线之后再画（中轴线只压大菱形）
+        if draw_mini:
+            self._draw_judge_mini(p, w, h, t_ms)
+
+    def _draw_judge_mini(self, p: QPainter, w: float, h: float, t_ms: float) -> None:
+        """判定点上的小菱形（无描边）。单独成方法，便于控制它和中轴线的先后。"""
+        js: JudgeStyle = self.th.judge
+        if str(getattr(js, "mode", "diamond")) != "diamond":
+            return
+        if not bool(getattr(js, "mini", False)):
+            return
         mini_size = max(0.0, float(getattr(js, "mini_size", 0.45)))
         mini_alpha = max(0.0, min(1.0, float(getattr(js, "mini_alpha", 0.85))))
-        if mini and mini_size > 0.001 and mini_alpha > 0.001:
-            mpath = shape_path(jx, y, r * mini_size, "diamond")
-            p.setPen(Qt.NoPen)
-            p.setBrush(QBrush(qc(str(getattr(js, "mini_color", "#ffffff")), mini_alpha)))
-            p.drawPath(mpath)
+        if mini_size <= 0.001 or mini_alpha <= 0.001:
+            return
+        jx = self.judge_x(w)
+        n, _dt = self._judge_target(t_ms)
+        y = self.lane_y(n.lane, h) if n is not None else h * 0.5
+        base_r = 0.5 * float(self.rs.note_size) * self.content_h(h)
+        r = base_r * float(js.idle_scale)
+        mpath = shape_path(jx, y, r * mini_size, "diamond")
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(qc(str(getattr(js, "mini_color", "#ffffff")), mini_alpha)))
+        p.drawPath(mpath)
 
     # ----------------------------------------------------------------- 音符
     def _visible(self, t_ms: float, w: float) -> list[Note]:

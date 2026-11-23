@@ -199,6 +199,7 @@ _TABLE: dict[str, tuple[str, str]] = {
     "大菱形置于中轴线图层之下": ("大きい菱形を中軸線の下のレイヤーへ", "Big diamond under the axis layer"),
     "空闲：升回最高点": ("アイドル：最高点へ戻る", "Idle: rise back to top"),
     "空闲：落向下一拍": ("アイドル：次の拍へ落下", "Idle: fall to next beat"),
+    "显示全部选项（默认关闭；排查/查漏补缺时打开）": ("すべての項目を表示（通常はオフ）", "Show all options (off by default)"),
     "抖动频率": ("振動の周波数", "Shake frequency"),
     "抖动时长": ("振動の長さ", "Shake duration"),
     "描边颜色": ("輪郭色", "Outline color"),
