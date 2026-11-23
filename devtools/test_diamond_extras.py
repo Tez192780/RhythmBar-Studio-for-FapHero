@@ -172,34 +172,25 @@ def main() -> int:
     check("灰块描边宽度倍率 2 → 描边加粗一倍", abs(float(gst2.outline_w) - 2.0) < 1e-9,
           f"{gst2.outline_w}")
 
-    # ---------------------------------------------------------- 6) 大菱形下移
-    # 直接画判定点：把轨道固定在 y=60（中轴线上方），验证镜像到 y=140
-    from PySide6.QtGui import QColor, QImage, QPainter
+    # ------------------------------------------------ 6) 中轴线压在大菱形之上
+    def center_pixel(below: bool):
+        p_ = build(notes=False, dia_below=below)
+        ax = p_.theme.axis
+        ax.enabled = True
+        ax.width = 0.06
+        ax.color = "#ff0000"
+        ax.alpha = 1.0
+        ax.outline_w = 0.0
+        p_.theme.judge.idle_color = "#ffffff"
+        img_ = render_frame_image(p_, 5000.0, W, H, 1)
+        return rgb(img_, JX, H // 2)
 
-    def judge_span(below: bool):
-        p_ = build(notes=True, dia_below=below, window_ms=1200.0)
-        p_.chart.notes = [Note(t=5300.0, lane=0, type="cyan")]
-        p_.chart.sort()
-        canvas = QImage(W, H, QImage.Format_ARGB32)
-        canvas.fill(QColor(0, 0, 0, 0))
-        painter = QPainter(canvas)
-        rend = BarRenderer(p_)
-        rend.lane_y = lambda lane, h: 60.0        # 固定轨道位置
-        rend._draw_judge_diamond(painter, W, H, 5000.0)
-        painter.end()
-        ys = [y for y in range(H) for x in range(JX - 40, JX + 41)
-              if canvas.pixelColor(x, y).alpha() > 200]
-        return (min(ys), max(ys)) if ys else None
-
-    off_s = judge_span(False)
-    on_s = judge_span(True)
-    check("默认判定菱形在轨道位置（中轴线上方）",
-          off_s is not None and off_s[1] < 100, str(off_s))
-    check("开启后镜像到横向中轴线下方", on_s is not None and on_s[0] > 100, str(on_s))
-    check("镜像前后距离一致",
-          bool(off_s and on_s) and abs((100 - (off_s[0] + off_s[1]) / 2)
-                                       - ((on_s[0] + on_s[1]) / 2 - 100)) < 4,
-          f"{off_s} → {on_s}")
+    off_px = center_pixel(False)
+    on_px = center_pixel(True)
+    check("默认菱形盖在中轴线之上（中心是菱形白色）",
+          off_px[0] > 200 and off_px[1] > 200 and off_px[2] > 200, str(off_px))
+    check("勾选后中轴线盖在菱形之上（中心是轴线红色）",
+          on_px[0] > 200 and on_px[1] < 80 and on_px[2] < 80, str(on_px))
 
     # ---------------------------------------------------------- 7) 灰块描边真正生效
     def ghost_dark(ow: float) -> int:

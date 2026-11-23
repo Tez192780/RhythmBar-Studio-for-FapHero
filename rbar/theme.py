@@ -148,7 +148,9 @@ class JudgeStyle:
     db_shake_ms: float = 320.0    # B：整体放大的整段时长（一半渐大 + 一半渐小）
     db_tint_ramp_ms: float = 140.0  # 变色渐入：命中前多久开始向该 Beat 的颜色过渡
     db_idle_gap_ms: float = 1500.0  # 距下一颗音符超过这么久就停止往复，静止在最高点
-    db_idle_glide_ms: float = 400.0  # 进出空闲时，从当前位置平滑滑到目标位置的时长
+    db_idle_in_ms: float = 900.0    # 进入空闲：从最低点慢慢升回最高点所需时间
+    db_idle_out_ms: float = 300.0   # 离开空闲：从最高点落到下一拍所需时间（通常比进入快）
+    db_idle_glide_ms: float = 400.0  # 旧字段（1.2.0 之前）：同时用于进/出空闲，仅作兼容回退
     db_ring: bool = False         # 命中扩散圈（参考视频里没有，默认关）
 
     def to_dict(self) -> dict:
@@ -344,6 +346,11 @@ class Theme:
         t.axis = AxisStyle.from_dict(d.get("axis", {}))
         t.segments = [JudgeSegment.from_dict(x) for x in (d.get("segments") or [])]
         t.fade = FadeSettings.from_dict(d.get("fade", {}))
+        jd = d.get("judge", {}) or {}
+        if "db_idle_in_ms" not in jd and "db_idle_glide_ms" in jd:
+            old_glide = float(jd.get("db_idle_glide_ms", 400.0) or 0.0)
+            t.judge.db_idle_in_ms = old_glide
+            t.judge.db_idle_out_ms = old_glide
         return t
 
     def clone(self) -> "Theme":

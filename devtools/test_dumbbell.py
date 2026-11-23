@@ -105,7 +105,7 @@ def main() -> int:
           f"{y_far1:.3f} vs top {top_n:.3f}")
 
     # 平滑过渡：最后一颗之后应当「逐渐」升到最高点，而不是瞬移
-    glide = float(js.db_idle_glide_ms)
+    glide = float(js.db_idle_in_ms)          # 进入空闲用「升回」时长
     seq = [r._capsule_ynorm(last_t + glide * k / 8.0) for k in range(9)]
     check("空闲过渡从最低点起步", abs(seq[0] - dip_a_n) < 0.01, f"{seq[0]:.3f}")
     check("空闲过渡在设定时长后到达最高点", abs(seq[-1] - top_n) < 0.01, f"{seq[-1]:.3f}")
@@ -122,10 +122,11 @@ def main() -> int:
           all(pre[i] <= pre[i + 1] + 1e-9 for i in range(len(pre) - 1)),
           f"{[round(v, 2) for v in pre]}")
     # 把 glide 设成 0 时应当直接跳（老行为，供对比）
-    js.db_idle_glide_ms = 0.0
+    js.db_idle_in_ms = 0.0
+    js.db_idle_out_ms = 0.0
     check("滑动时长设 0 时直接停在最高点",
           abs(r._capsule_ynorm(last_t + 1.0) - top_n) < 0.01)
-    js.db_idle_glide_ms = glide
+    js.db_idle_in_ms = glide
 
     # 插入一颗很远的音符，间隔超过阈值 → 中间依然静止
     far = Note(last_t + 5000.0, p.theme.active_rows()[0], 0)
@@ -409,6 +410,30 @@ def main() -> int:
     check("旧哑铃参数能迁移到新语义",
           abs(legacy.db_half_len - 0.30875) < 0.01 and abs(legacy.db_dip_a - 0.78) < 0.05,
           f"half={legacy.db_half_len:.3f} dip_a={legacy.db_dip_a:.3f}")
+
+    # ------------------------------------------------- 进出空闲时长分别可调
+    def ynorm(in_ms: float, out_ms: float, t: float) -> float:
+        p_, _r = make()
+        p_.theme.judge.db_idle_in_ms = in_ms
+        p_.theme.judge.db_idle_out_ms = out_ms
+        p_.theme.judge.db_idle_gap_ms = 1500.0
+        p_.chart.notes = [Note(t=1000.0, lane=0, type="cyan"),
+                          Note(t=5000.0, lane=0, type="cyan")]
+        p_.chart.sort()
+        return _r._capsule_ynorm(t)
+
+    slow_rise = ynorm(1200.0, 300.0, 1150.0)     # 过了上一拍 150ms
+    fast_rise = ynorm(200.0, 300.0, 1150.0)
+    check("进入空闲：升回时长大 → 150ms 后仍停在低位",
+          slow_rise > fast_rise + 0.15, f"{slow_rise:.3f} vs {fast_rise:.3f}")
+
+    slow_fall = ynorm(900.0, 1200.0, 4850.0)     # 距下一拍 150ms
+    fast_fall = ynorm(900.0, 200.0, 4850.0)
+    check("离开空闲：下落时长大 → 150ms 前已接近最低点",
+          slow_fall > fast_fall + 0.15, f"{slow_fall:.3f} vs {fast_fall:.3f}")
+
+    check("进出两个时长互不影响（把 out 改小不影响上升）",
+          abs(ynorm(800.0, 200.0, 1150.0) - ynorm(800.0, 2000.0, 1150.0)) < 1e-9)
 
     print()
     if failures:

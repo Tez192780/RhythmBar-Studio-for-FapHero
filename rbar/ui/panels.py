@@ -914,8 +914,9 @@ class StylePanel(QWidget):
         self.btn_dia_oc.colorChanged.connect(self._apply)
         self.sl_dia_oa = FloatSlider(0.0, 1.0, getattr(js, "dia_outline_alpha", 1.0), 0.01, 2)
         self.sl_dia_oa.valueChanged.connect(self._apply)
-        self.chk_dia_below = QCheckBox("大菱形移到中轴线下方")
-        self.chk_dia_below.setToolTip("以横向中轴线为轴镜像，只在「菱形」判定区样式下生效")
+        self.chk_dia_below = QCheckBox("大菱形置于中轴线图层之下")
+        self.chk_dia_below.setToolTip(
+            "勾选后判定菱形画在横向中轴线之前，中轴线会盖在菱形上方；只在「菱形」判定区样式下生效")
         self.chk_dia_below.toggled.connect(self._apply)
         self.chk_mini = QCheckBox("显示小菱形")
         self.chk_mini.setToolTip("叠在判定菱形之上、音符之下的小菱形（无描边）")
@@ -992,8 +993,10 @@ class StylePanel(QWidget):
         self.sl_db_gap = FloatSlider(0.30, 8.00, getattr(js, "db_idle_gap_ms", 1500.0) / 1000.0,
                                      0.1, 1, " s")
         self.sl_db_gap.setToolTip("距下一颗 Beat 超过这么久时，长条停止往复、静止在最高点")
-        self.sl_db_glide = FloatSlider(0.00, 2.00, getattr(js, "db_idle_glide_ms", 400.0) / 1000.0, 0.05, 2, " s")
-        self.sl_db_glide.setToolTip("进出空闲时，长条从当前位置平滑滑到目标位置所用的时间（0 = 直接跳）")
+        self.sl_db_in = FloatSlider(0.00, 3.00, getattr(js, "db_idle_in_ms", 900.0) / 1000.0, 0.05, 2, " s")
+        self.sl_db_in.setToolTip("进入空闲：从最低点缓慢升回最高点的时间（想「慢慢升」就调大）")
+        self.sl_db_out = FloatSlider(0.00, 3.00, getattr(js, "db_idle_out_ms", 300.0) / 1000.0, 0.05, 2, " s")
+        self.sl_db_out.setToolTip("离开空闲：从最高点落向下一拍的时间（想「快速落下」就调小）")
         self.sl_db_cappopms = FloatSlider(0.10, 1.20, getattr(js, "db_cap_pop_ms", 280.0) / 1000.0, 0.02, 2, " s")
         self.sl_db_cappopms.setToolTip("胶囊膨胀的整段时长（命中前一半渐大、命中后一半渐小）")
         self.sl_db_top = FloatSlider(0.40, 1.20, getattr(js, "db_travel_top", 0.85), 0.01, 2)
@@ -1042,7 +1045,7 @@ class StylePanel(QWidget):
         for w in (self.sl_db_circle, self.sl_db_len, self.sl_db_gscale, self.sl_db_dipa,
                   self.sl_db_dipb, self.sl_db_dipc, self.sl_db_capw, self.sl_db_caph,
                   self.sl_db_cappop, self.sl_db_pop, self.sl_db_scale, self.sl_db_shake,
-                  self.sl_db_rise, self.sl_db_gap, self.sl_db_glide,
+                  self.sl_db_rise, self.sl_db_gap, self.sl_db_in, self.sl_db_out,
                   self.sl_db_cappopms, self.sl_db_top, self.sl_db_topa,
                   self.sl_db_topb, self.sl_db_topc, self.sl_db_popms,
                   self.sl_db_shakems, self.sl_db_tintramp, self.sl_db_capa,
@@ -1062,7 +1065,8 @@ class StylePanel(QWidget):
         f2b.addRow("B 抖动幅度", self.sl_db_shake)
         f2b.addRow("上升占比", self.sl_db_rise)
         f2b.addRow("空闲静止阈值", self.sl_db_gap)
-        f2b.addRow("空闲滑动时长", self.sl_db_glide)
+        f2b.addRow("空闲：升回最高点", self.sl_db_in)
+        f2b.addRow("空闲：落向下一拍", self.sl_db_out)
         f2b.addRow("胶囊膨胀时长", self.sl_db_cappopms)
         f2b.addRow("胶囊最高点", self.sl_db_top)
         f2b.addRow("", self.chk_db_topsplit)
@@ -1255,7 +1259,8 @@ class StylePanel(QWidget):
         self.sl_db_shake.setValue(getattr(js, "db_shake_amp", 0.025))
         self.sl_db_rise.setValue(getattr(js, "db_rise_frac", 0.71))
         self.sl_db_gap.setValue(getattr(js, "db_idle_gap_ms", 1500.0) / 1000.0)
-        self.sl_db_glide.setValue(getattr(js, "db_idle_glide_ms", 400.0) / 1000.0)
+        self.sl_db_in.setValue(getattr(js, "db_idle_in_ms", 900.0) / 1000.0)
+        self.sl_db_out.setValue(getattr(js, "db_idle_out_ms", 300.0) / 1000.0)
         self.sl_db_cappopms.setValue(getattr(js, "db_cap_pop_ms", 280.0) / 1000.0)
         self.sl_db_top.setValue(getattr(js, "db_travel_top", 0.85))
         self.chk_db_topsplit.setChecked(bool(getattr(js, "db_top_split", False)))
@@ -1522,7 +1527,9 @@ class StylePanel(QWidget):
         js.db_shake_amp = self.sl_db_shake.value()
         js.db_rise_frac = self.sl_db_rise.value()
         js.db_idle_gap_ms = self.sl_db_gap.value() * 1000.0
-        js.db_idle_glide_ms = self.sl_db_glide.value() * 1000.0
+        js.db_idle_in_ms = self.sl_db_in.value() * 1000.0
+        js.db_idle_out_ms = self.sl_db_out.value() * 1000.0
+        js.db_idle_glide_ms = js.db_idle_out_ms   # 旧字段同步，兼容旧版读取
         js.db_cap_pop_ms = self.sl_db_cappopms.value() * 1000.0
         js.db_travel_top = self.sl_db_top.value()
         js.db_top_split = self.chk_db_topsplit.isChecked()

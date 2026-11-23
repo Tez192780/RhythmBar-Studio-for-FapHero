@@ -251,7 +251,12 @@ class BarRenderer:
         dip = self.fade_dip(t_ms)
         fd = getattr(self.th, "fade", None)
         scope = str(getattr(fd, "scope", "judge") or "judge") if fd is not None else "judge"
-        self._draw_axis(p, w, h, alpha_scale=(dip if scope in ("judge_axes", "all") else 1.0))
+        axis_alpha = dip if scope in ("judge_axes", "all") else 1.0
+        # 判定菱形勾了「置于中轴线图层之下」时，中轴线改到菱形之后画，
+        # 于是中轴线盖在菱形上方；其余情况仍画在最底层。
+        defer_axis = bool(getattr(self.th.judge, "dia_below", False))
+        if not defer_axis:
+            self._draw_axis(p, w, h, alpha_scale=axis_alpha)
         if self.rs.ticks != "off":
             self._draw_ticks(p, w, h, t_ms)
         # 分段：菱形层画在音符下面，哑铃层画在音符上面；过渡时两层交叉淡化
@@ -263,6 +268,8 @@ class BarRenderer:
         pre = [(s, o) for s, o in layers if not is_dumbbell(s)]
         post = [(s, o) for s, o in layers if is_dumbbell(s)]
         self._draw_judge_layers(p, w, h, t_ms, pre)
+        if defer_axis:
+            self._draw_axis(p, w, h, alpha_scale=axis_alpha)
         note_alpha = dip if scope == "all" else 1.0
         if note_alpha < 0.999:
             p.setOpacity(max(0.0, note_alpha))
@@ -891,6 +898,18 @@ class BarRenderer:
         return cy, cy - half_px, cy + half_px, max(1.0, float(
             getattr(js, "db_circle_r", 0.040)) * h * scale), half_px
 
+    @staticmethod
+    def _idle_ms(js, which: str) -> float:
+        """空闲滑行时长：which = "in"（升回最高点）/ "out"（落向下一拍）。
+
+        旧工程只有 db_idle_glide_ms，两个方向都回退到它。
+        """
+        key = "db_idle_in_ms" if which == "in" else "db_idle_out_ms"
+        v = getattr(js, key, None)
+        if v is None:
+            v = getattr(js, "db_idle_glide_ms", 400.0)
+        return max(0.0, float(v))
+
     def _capsule_ynorm(self, t_ms: float) -> float:
         """胶囊中心高度（相对条高）。缓升 + 加速下落，Beat 到达时正好在最低点。
 
@@ -910,19 +929,19 @@ class BarRenderer:
 
         if idle:
             rest = top_of(prev_note if prev_note is not None else next_note)
-            # 平滑过渡：刚过完一颗 → 从最低点升回最高点；快要来下一颗 → 从最高点落下去
-            glide = max(0.0, float(getattr(js, "db_idle_glide_ms", 400.0)))
-            if glide <= 0.0:
-                return rest
-            if prev_note is not None:
+            # 平滑过渡：刚过完一颗 → 从最低点升回最高点（慢，db_idle_in_ms）；
+            # 快要来下一颗 → 从最高点落下去（快，db_idle_out_ms）。
+            glide_in = self._idle_ms(js, "in")
+            glide_out = self._idle_ms(js, "out")
+            if prev_note is not None and glide_in > 0.0:
                 since = t_ms - float(prev_note.t)
-                if 0.0 <= since < glide:
-                    u = since / glide
+                if 0.0 <= since < glide_in:
+                    u = since / glide_in
                     return dip(prev_note) + (rest - dip(prev_note)) * (u * u * (3.0 - 2.0 * u))
-            if next_note is not None:
+            if next_note is not None and glide_out > 0.0:
                 left = float(next_note.t) - t_ms
-                if 0.0 <= left < glide:
-                    u = 1.0 - left / glide
+                if 0.0 <= left < glide_out:
+                    u = 1.0 - left / glide_out
                     return rest + (dip(next_note) - rest) * (u * u * (3.0 - 2.0 * u))
             return rest
 
@@ -1124,10 +1143,6 @@ class BarRenderer:
             # 未知类型（手改工程/旧数据）也要能画，不能 AttributeError
             st = NoteStyle(key=n.type, name=n.type)
         y = self.lane_y(n.lane, h) if n is not None else h * 0.5
-        if bool(getattr(js, "dia_below", False)):
-            # 以横向中轴线（h/2）为轴镜像到下方，距离不变；
-            # 已经在中轴线下方时保持不变（不会反过来跳到上面）
-            y = h * 0.5 + abs(y - h * 0.5)
         # 判定点大小只由判定点自身设置决定，不能跟着当前音符类型的 size 变。
         base_r = 0.5 * float(self.rs.note_size) * self.content_h(h)
         r = base_r * float(js.idle_scale)
