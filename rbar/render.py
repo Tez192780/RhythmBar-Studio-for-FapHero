@@ -269,7 +269,8 @@ class BarRenderer:
         post = [(s, o) for s, o in layers if is_dumbbell(s)]
         self._draw_judge_layers(p, w, h, t_ms, pre, draw_mini=not defer_axis)
         if defer_axis:
-            self._draw_axis(p, w, h, alpha_scale=axis_alpha)
+            self._draw_axis(p, w, h, alpha_scale=axis_alpha,
+                            skip=self._axis_blockers(t_ms, w, h))
             # 中轴线只压大菱形：小菱形补画在轴线之上
             orig_judge = self.th.judge
             try:
@@ -370,8 +371,41 @@ class BarRenderer:
             p.setOpacity(1.0)
 
     # ------------------------------------------------------------ 横向中轴线
-    def _draw_axis(self, p: QPainter, w: float, h: float, alpha_scale: float = 1.0) -> None:
-        """基础设置里的横向中轴线：画在正中、位于最底层，两种判定区样式都生效。"""
+    def _axis_blockers(self, t_ms: float, w: float, h: float) -> list[tuple[float, float]]:
+        """当前帧里会被 Beam 物体（音符 / 残影）占住的横向区间。
+
+        中轴线提升到判定菱形之上时，用它把这些位置空出来：
+        半透明的灰块不会再让底下的轴线「透」出来。
+        """
+        gs = self.th.ghost
+        spans: list[tuple[float, float]] = []
+        for n in self._visible(t_ms, w):
+            if n.dur > 0:
+                continue
+            st = self.th.styles.get(n.type) or self.th.style(n.type)
+            r = self.note_radius(h, st)
+            x = self.note_x(n.t, t_ms, w, self.side_of(n))
+            dt = t_ms - n.t
+            ghosted = (dt >= 0.0 and dt >= float(getattr(gs, "delay_ms", 0.0))
+                       and str(getattr(gs, "mode", "square")) != "off")
+            rr = r * float(getattr(gs, "size", 0.82)) if ghosted else r
+            pad = max(2.0, rr * 1.12)
+            spans.append((x - pad, x + pad))
+        spans.sort()
+        merged: list[tuple[float, float]] = []
+        for a, b in spans:
+            if merged and a <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+            else:
+                merged.append((a, b))
+        return merged
+
+    def _draw_axis(self, p: QPainter, w: float, h: float, alpha_scale: float = 1.0,
+                   skip: list[tuple[float, float]] | None = None) -> None:
+        """基础设置里的横向中轴线：画在正中，两种判定区样式都生效。
+
+        skip 给出需要空出来的横向区间（音符 / 残影所占位置）。
+        """
         ax = self.th.axis
         if not getattr(ax, "enabled", False):
             return
@@ -381,6 +415,18 @@ class BarRenderer:
         y = h * 0.5
         lw = max(0.0, float(getattr(ax, "width", 0.012)) * h)
         ow = max(0.0, float(getattr(ax, "outline_w", 0.0)) * h)
+        spans: list[tuple[float, float]] = []
+        cur = 0.0
+        for a, b in (skip or []):
+            if b <= cur or a >= w:
+                continue
+            if a > cur:
+                spans.append((cur, min(a, w)))
+            cur = max(cur, min(b, w))
+        if cur < w:
+            spans.append((cur, w))
+        if not spans:
+            return
         if ow > 0.05:
             # 描边画成「线宽 + 两侧各 ow」，否则会被主线完全盖住
             pen = QPen(qc(str(getattr(ax, "outline_color", "#141a20")),
@@ -388,14 +434,18 @@ class BarRenderer:
                        lw + ow * 2.0)
             p.setPen(pen)
             p.setBrush(Qt.NoBrush)
-            p.drawLine(QPointF(0.0, y), QPointF(w, y))
+            for x0, x1 in spans:
+                if x1 - x0 > 0.5:
+                    p.drawLine(QPointF(x0, y), QPointF(x1, y))
         if lw <= 0.05:
             return
         pen = QPen(qc(str(getattr(ax, "color", "#ffffff")),
                       max(0.0, min(1.0, float(getattr(ax, "alpha", 0.2)))) * k), lw)
         p.setPen(pen)
         p.setBrush(Qt.NoBrush)
-        p.drawLine(QPointF(0.0, y), QPointF(w, y))
+        for x0, x1 in spans:
+            if x1 - x0 > 0.5:
+                p.drawLine(QPointF(x0, y), QPointF(x1, y))
 
     # ------------------------------------------------------- 水印 / Beat 计数
     def _text_rect(self, pos: str, w: float, h: float, size: float) -> tuple[QRectF, int]:

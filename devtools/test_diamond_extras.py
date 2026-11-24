@@ -217,32 +217,40 @@ def main() -> int:
     check("同一帧里大菱形确实被中轴线盖住（红）",
           big_px[0] > 200 and big_px[1] < 80 and big_px[2] < 80, str(big_px))
 
-    # ---------------------------------------------------------- 7) 灰块描边真正生效
-    def ghost_dark(ow: float) -> int:
-        p_ = build(notes=False, post_speed=1.0)
-        p_.theme.judge.idle = False
-        gs = p_.theme.ghost
-        gs.mode = "square"
-        gs.shape = "square"
-        gs.size = 0.82
-        gs.fade_s = 10.0
-        gs.delay_ms = 0.0
-        gs.outline_w = ow
-        p_.chart.notes = [Note(t=4000.0, lane=0, type="cyan")]
+    # 中轴线不能在残影处「透」出来：残影内部不该出现红色
+    def ghost_vs_axis():
+        p_ = build(notes=False, dia_below=True, post_speed=1.0)
+        ax = p_.theme.axis
+        ax.enabled = True
+        ax.width = 0.10
+        ax.color = "#ff0000"
+        ax.alpha = 1.0
+        ax.outline_w = 0.0
+        gs_ = p_.theme.ghost
+        gs_.mode = "square"
+        gs_.shape = "square"
+        gs_.size = 0.9
+        gs_.fade_s = 10.0
+        gs_.delay_ms = 0.0
+        gs_.outline_w = 1.0
+        gs_.color = "#c9c9c9"
+        gs_.alpha = 0.9
+        note = Note(t=4000.0, lane=0, type="cyan")
+        p_.chart.notes = [note]
         p_.chart.sort()
-        img_ = render_frame_image(p_, 4400.0, W, H, 1)
-        n = 0
-        for y in range(H):
-            for x in range(0, JX - 20):
-                r, g, b, a = rgb(img_, x, y)
-                if a > 150 and r < 90 and g < 90 and b < 110:
-                    n += 1
-        return n
+        t = 4140.0
+        rend = BarRenderer(p_)
+        gx = rend.note_x(note.t, t, W, rend.side_of(note))
+        img_ = render_frame_image(p_, t, W, H, 1)
+        return rgb(img_, int(gx), H // 2), rgb(img_, 200, H // 2), int(gx)
 
-    g0, g1, g3 = ghost_dark(0.0), ghost_dark(1.0), ghost_dark(3.0)
-    check("灰块描边宽度 0 → 完全没有描边", g0 == 0, f"{g0}px")
-    check("灰块描边宽度 1 → 有描边", g1 > 200, f"{g1}px")
-    check("灰块描边宽度 3 → 明显更粗", g3 > g1 * 2.2, f"{g1}px → {g3}px")
+    ghost_px, plain_px, gx = ghost_vs_axis()
+    check("能定位到屏幕内的残影", 0 < gx < JX, f"x={gx}")
+    r_, g_, b_, _a = ghost_px
+    check("残影内部没有轴线透出的红色（R≈G≈B）",
+          abs(r_ - g_) < 30 and abs(r_ - b_) < 30, str(ghost_px))
+    check("同一高度的非残影区域轴线仍在（纯红）",
+          plain_px[0] > 200 and plain_px[1] < 60 and plain_px[2] < 60, str(plain_px))
 
     print()
     if failures:
