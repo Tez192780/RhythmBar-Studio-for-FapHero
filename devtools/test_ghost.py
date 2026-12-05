@@ -115,6 +115,70 @@ def main() -> int:
     b_mid = ghost_bbox(p2, hit2 + 150.0)    # morph 中段，两层叠加
     check("形状不同时 morph 中段确实有旋转（尺寸与静态不同）", b_mid is not None, str(b_mid))
 
+    # ------------------------------- 残影大小不跟随音符类型（上游 2b1c60e）
+    def ghost_box(note_size_scale: float, ghost_size: float):
+        p_ = make_demo_project(bpm=128.0, bars=8)
+        p_.render.width, p_.render.height = W, H
+        p_.render.judge_ratio = 0.33
+        p_.render.ticks = "off"
+        p_.render.post_speed = 1.0
+        p_.theme.plate.mode = "none"
+        p_.theme.axis.enabled = False
+        p_.theme.judge.idle = False
+        gs = p_.theme.ghost
+        gs.mode = "square"
+        gs.shape = "square"
+        gs.size = ghost_size
+        gs.alpha = 1.0
+        gs.delay_ms = 0.0
+        gs.morph_ms = 0.0
+        gs.fade_s = 10.0
+        gs.outline_w = 0.0
+        gs.color = "#c9c9c9"
+        for st_ in p_.theme.styles.values():
+            st_.size = note_size_scale
+        note = min(p_.chart.notes, key=lambda n: abs(n.t - p_.chart.timemap.ms(2.0)))
+        p_.chart.notes = [note]
+        p_.chart.sort()
+        img = render_frame_image(p_, note.t + 200.0, W, H, 1)
+        jx = int(W * 0.33)
+        xs, ys = [], []
+        for x in range(0, W):
+            for y in range(H):
+                c = img.pixelColor(x, y)
+                if c.alpha() > 60 and abs(c.red() - c.green()) < 12 and abs(c.red() - c.blue()) < 12:
+                    xs.append(x)
+                    ys.append(y)
+        if not xs:
+            return None
+        return (max(xs) - min(xs) + 1, max(ys) - min(ys) + 1)
+
+    small_type = ghost_box(0.6, 1.0)
+    big_type = ghost_box(2.0, 1.0)
+    check("能测到残影", small_type is not None and big_type is not None,
+          f"{small_type} / {big_type}")
+    if small_type and big_type:
+        check("音符类型变大时，残影大小不变（不再跟随类型大小）",
+              abs(small_type[0] - big_type[0]) <= 3 and abs(small_type[1] - big_type[1]) <= 3,
+              f"{small_type} vs {big_type}")
+
+    half = ghost_box(1.0, 0.5)
+    full = ghost_box(1.0, 1.0)
+    if half and full:
+        check("残影大小按「残影大小」设置缩放",
+              abs(full[0] / max(1, half[0]) - 2.0) < 0.35,
+              f"{half} → {full}")
+
+    # 内容缩放也要作用于残影（与 note_radius 一致）
+    from rbar.render import BarRenderer as _BR
+
+    p_ = make_demo_project(bpm=128.0, bars=8)
+    p_.render.content_scale = 1.0
+    r1 = _BR(p_).ghost_radius(200.0, p_.theme.ghost)
+    p_.render.content_scale = 2.0
+    r2 = _BR(p_).ghost_radius(200.0, p_.theme.ghost)
+    check("残影半径跟随内容缩放", abs(r2 / r1 - 2.0) < 0.01, f"{r1:.1f} → {r2:.1f}")
+
     print()
     if failures:
         print(f"结果: {len(failures)} 项失败 -> {', '.join(failures)}")

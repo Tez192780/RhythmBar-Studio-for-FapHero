@@ -232,6 +232,13 @@ class BarRenderer:
     def note_radius(self, h: float, st: NoteStyle, scale: float = 1.0) -> float:
         return 0.5 * float(self.rs.note_size) * self.content_h(h) * float(st.size) * scale
 
+    def ghost_radius(self, h: float, gs: GhostStyle) -> float:
+        """残影大小只由残影自己的设置决定，不继承音符类型的大小。
+
+        与 note_radius 一样按 content_h 缩放：改「内容缩放」时残影要跟着变。
+        """
+        return 0.5 * float(self.rs.note_size) * self.content_h(h) * float(gs.size)
+
     # --------------------------------------------------------------- 主入口
     def render(self, p: QPainter, w: float, h: float, t_ms: float, *,
                solid_bg: QColor | None = None, clear: bool = True) -> None:
@@ -1301,6 +1308,7 @@ class BarRenderer:
         pad = h * 0.8
         x_lo, x_hi = -pad, w + pad
         speed = self.speed(w)
+        ghost_r = self.ghost_radius(h, gs)
         # 每种类型只解析一次颜色 / 只建一次画笔
         sig = tuple((k, s.color, s.outline, round(float(s.size), 4), round(float(s.glow), 4),
                      round(float(s.outline_w), 4))
@@ -1361,10 +1369,12 @@ class BarRenderer:
                         # 灰块自己不旋转：否则 morph 结束时会从 90° 跳回 0°。
                         self._draw_note(p, st, x, y, r, alpha * (1.0 - u),
                                         1.0 + 0.06 * u, 0.18 * (1.0 - u), angle=angle)
-                        self._draw_note(p, gst, x, y, r * float(gs.size),
+                        # 采用上游的 ghost_r（残影大小只看残影设置），
+                        # 但灰块本身不跟随旋转，避免 morph 结束时的角度跳变。
+                        self._draw_note(p, gst, x, y, ghost_r,
                                         alpha * u * float(gs.alpha), 1.0, 0.0)
                     else:
-                        self._draw_note(p, gst, x, y, r * float(gs.size),
+                        self._draw_note(p, gst, x, y, ghost_r,
                                         alpha * float(gs.alpha), 1.0, 0.0)
                     continue
 
