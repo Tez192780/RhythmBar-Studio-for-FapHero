@@ -138,7 +138,7 @@ class BarRenderer:
         self.p = project
         self._plate_key: tuple | None = None
         self._plate_pm = None
-        self._style_cache: dict[str, tuple] = {}
+        self._style_cache: dict = {}      # 键：音符类型/残影类型 + 描边宽度
         self._style_sig: tuple | None = None
         self._image_cache: dict[tuple[str, float], QPixmap | None] = {}
 
@@ -633,18 +633,6 @@ class BarRenderer:
             baseline = cy + (fm.ascent() - fm.descent()) * 0.5
             p.drawText(QPointF(x0, baseline), body)
         self._draw_progress(p, w, h, t_ms)
-
-    def beat_count(self, t_ms: float) -> int:
-        """角落实时计数：notes = 已命中音符数；beats = 按 BPM 的拍号（从 0 起）。"""
-        rs = self.rs
-        if str(getattr(rs, "beat_counter_mode", "notes")) == "beats":
-            clip = self.p.audio_clip_at(t_ms)
-            if clip is not None:
-                b = clip.timemap.beat(clip.timeline_to_source(t_ms))
-            else:
-                b = self.p.chart.timemap.beat(t_ms)
-            return max(0, int(math.floor(b)))
-        return self.p.chart.count_before(t_ms)
 
     # ----------------------------------------------------------------- 底板
     def _plate_pixmap(self, w: float, h: float, dpr: float):
@@ -1440,7 +1428,11 @@ class BarRenderer:
         return 90.0 * max(0.0, min(1.0, float(u)))
 
     def _ghost_style(self, gs: GhostStyle, st: NoteStyle) -> NoteStyle:
-        c = self._style_cache.get("__ghost__")
+        # 缓存键要带上音符类型和描边宽度：不同类型可以有不同的 outline_w，
+        # 共用一个键会让所有残影都按第一种类型的描边宽度绘制。
+        ck = ("__ghost__", str(getattr(st, "key", "")),
+              round(float(getattr(st, "outline_w", 1.0)), 4))
+        c = self._style_cache.get(ck)
         if c is None:
             c = NoteStyle(
                 key="__ghost__",
@@ -1452,7 +1444,7 @@ class BarRenderer:
                 size=1.0,
                 glow=0.0,
             )
-            self._style_cache["__ghost__"] = c
+            self._style_cache[ck] = c
         return c
 
     def _draw_hold(
@@ -1544,6 +1536,3 @@ class BarRenderer:
         if abs(angle) > 0.01:
             p.restore()
 
-    def _draw_flash(self, p: QPainter, st: NoteStyle, jx: float, y: float, r: float, k: float) -> None:
-        """（保留给外部调用）判定点高亮：现在由常驻判定菱形负责，见 _draw_judge_diamond。"""
-        return

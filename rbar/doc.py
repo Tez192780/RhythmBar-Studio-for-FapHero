@@ -70,7 +70,8 @@ class Doc(QObject):
 
     # ------------------------------------------------------------- 撤销
     def snapshot(self, include_theme: bool = False,
-                 include_clips: bool = False) -> dict:
+                 include_clips: bool = False,
+                 include_render: bool = False) -> dict:
         """只快照谱面（默认）。
 
         外观/导出/媒体片段是“非撤销式”的状态：如果整份 Project 都进快照，
@@ -83,6 +84,9 @@ class Doc(QObject):
             snap["theme"] = copy.deepcopy(self.project.theme.to_dict())
         if include_clips:
             snap["clips"] = copy.deepcopy([c.to_dict() for c in self.project.clips])
+        if include_render:
+            # 渲染设置里也有可编辑结构（Beats 统计分段），按需一起快照
+            snap["render"] = copy.deepcopy(self.project.render.to_dict())
         return snap
 
     def _restore(self, snap: dict) -> None:
@@ -98,6 +102,9 @@ class Doc(QObject):
                 self.state.selected_clip_id = ""
         if "theme" in snap:
             self.project.theme = Theme.from_dict(snap["theme"])
+        if "render" in snap:
+            from .model import RenderSettings
+            self.project.render = RenderSettings.from_dict(snap["render"])
         self.selection.clear()
         self._mark_dirty(True)
         self.changed.emit("撤销")
@@ -122,16 +129,16 @@ class Doc(QObject):
         return self.undo_stack.can_redo()
 
     def edit(self, label: str, fn, *, emit: bool = True, include_theme: bool = False,
-             include_clips: bool = False) -> None:
+             include_clips: bool = False, include_render: bool = False) -> None:
         """立即执行一次可撤销的修改。
 
         include_theme=True 用于“删音符类型”这种同时改谱面与 theme 的操作；
         普通音符/时间编辑不要带 theme，否则撤销会顺手回滚外观。
         """
-        before = self.snapshot(include_theme, include_clips)
+        before = self.snapshot(include_theme, include_clips, include_render)
         fn()
         self.project.chart.sort()
-        after = self.snapshot(include_theme, include_clips)
+        after = self.snapshot(include_theme, include_clips, include_render)
         self.undo_stack.push(label, before, after)
         self._mark_dirty(True)
         if emit:
@@ -160,7 +167,7 @@ class Doc(QObject):
         """外部（对话框/批量操作）已经改完数据后统一收尾：记撤销 + 标脏 + 通知。"""
         self.project.chart.sort()
         self.undo_stack.push(label, before, self.snapshot(
-            "theme" in before, "clips" in before))
+            "theme" in before, "clips" in before, "render" in before))
         self._mark_dirty(True)
         self.changed.emit(label)
 

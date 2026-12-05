@@ -1413,11 +1413,13 @@ class StylePanel(QWidget):
                 old_end = float(hit.end_ms)
                 hit.end_ms = t
                 segs.append(JudgeSegment(t, old_end, copy.deepcopy(hit.style)))
-        if len(segs) > 1 and abs(float(segs[-1].start_ms)) < 1e-6:
-            pass
-        th.segments = sorted(segs, key=lambda s: float(s.start_ms))
+        new_segments = sorted(segs, key=lambda s: float(s.start_ms))
+
+        def apply() -> None:
+            th.segments = new_segments
+
+        self.doc.edit("切分判定区分段", apply, include_theme=True)
         self._refresh_segments()
-        self.doc.touch("判定区分段")
         self.changed.emit()
 
     def seg_delete(self) -> None:
@@ -1425,9 +1427,8 @@ class StylePanel(QWidget):
         segs = self.doc.project.theme.segments
         if not (0 <= row < len(segs)):
             return
-        segs.pop(row)
+        self.doc.edit("删除判定区分段", lambda: segs.pop(row), include_theme=True)
         self._refresh_segments()
-        self.doc.touch("删除判定区分段")
         self.changed.emit()
 
     def seg_capture(self) -> None:
@@ -1436,9 +1437,10 @@ class StylePanel(QWidget):
         if not (0 <= row < len(segs)):
             QMessageBox.information(self, tr("先选一段"), tr("请先在列表里选中要写入的段落。"))
             return
-        segs[row].style = copy.deepcopy(self.doc.project.theme.judge)
+        style = copy.deepcopy(self.doc.project.theme.judge)
+        self.doc.edit("写入判定区分段", lambda: setattr(segs[row], "style", style),
+                      include_theme=True)
         self._refresh_segments()
-        self.doc.touch("写入判定区分段")
         self.changed.emit()
 
     def seg_to_panel(self) -> None:
@@ -1446,7 +1448,9 @@ class StylePanel(QWidget):
         segs = self.doc.project.theme.segments
         if not (0 <= row < len(segs)):
             return
-        self.doc.project.theme.judge = copy.deepcopy(segs[row].style)
+        style = copy.deepcopy(segs[row].style)
+        self.doc.edit("载入判定区分段", lambda: setattr(self.doc.project.theme, "judge", style),
+                      include_theme=True)
         self.refresh()
         self.changed.emit()
 
@@ -1471,13 +1475,17 @@ class StylePanel(QWidget):
             self, tr("读取分段配置"), base, "JSON (*.json)")
         if not path:
             return
+        holder: dict = {}
         try:
-            n = segments_io.load(self.doc.project.theme, path)
+            def apply() -> None:
+                holder["n"] = segments_io.load(self.doc.project.theme, path)
+
+            self.doc.edit("读取判定区分段", apply, include_theme=True)
+            n = int(holder.get("n", 0))
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, tr("读取失败"), str(e))
             return
         self.refresh()
-        self.doc.touch("读取判定区分段")
         self.changed.emit()
         QMessageBox.information(self, tr("已读取"), trf("读入 {n} 个判定区分段", n=n))
 
@@ -2261,9 +2269,13 @@ class StatsPanel(QWidget):
                 old_end = float(hit.end_ms)
                 hit.end_ms = t
                 segs.append(StatSegment(t, old_end))
-        self.doc.project.render.stat_segments = sorted(segs, key=lambda s: float(s.start_ms))
+        new_segments = sorted(segs, key=lambda s: float(s.start_ms))
+
+        def apply() -> None:
+            self.doc.project.render.stat_segments = new_segments
+
+        self.doc.edit("切分 Beats 统计分段", apply, include_render=True)
         self._refresh_segments()
-        self.doc.touch("Beats 统计分段")
         self.changed.emit()
         self.renderChanged.emit()
 
@@ -2272,9 +2284,8 @@ class StatsPanel(QWidget):
         segs = self._segments()
         if not (0 <= row < len(segs)):
             return
-        segs.pop(row)
+        self.doc.edit("删除 Beats 统计分段", lambda: segs.pop(row), include_render=True)
         self._refresh_segments()
-        self.doc.touch("删除 Beats 统计分段")
         self.changed.emit()
         self.renderChanged.emit()
 

@@ -80,8 +80,6 @@ class JudgeStyle:
     line_alpha: float = 0.16      # 判定竖线透明度
     line_w: float = 0.035         # 判定竖线宽度，相对高度
     flash: bool = True            # 命中时判定菱形染色闪烁
-    flash_scale: float = 1.18
-    flash_color: str = "#ffffff"
     glow: float = 0.55
     window_ms: float = 90.0       # 判定窗口（前后多少毫秒算“正在打”）
     pulse: bool = True            # 跟随 BPM 的呼吸脉冲

@@ -250,7 +250,25 @@ class RenderSettings:
         if isinstance(segs, list):
             base.stat_segments = [StatSegment.from_dict(x) for x in segs
                                   if isinstance(x, dict)]
+        # 1.2.0 之前只有四角位置（beat_counter_pos），没有 x/y。
+        # 旧工程里若没有显式的 x/y，就把四角换算成坐标，保持原来的位置。
+        dd = d or {}
+        if "beat_counter_x" not in dd and "beat_counter_pos" in dd:
+            base.beat_counter_x, base.beat_counter_y = _corner_to_xy(
+                str(dd.get("beat_counter_pos") or "bottom_right"))
         return base
+
+
+
+def _corner_to_xy(pos: str) -> tuple[float, float]:
+    """把旧版四角位置换算成 (x, y) 相对坐标（渲染器按 x 自动左右对齐）。"""
+    table = {
+        "bottom_left": (0.04, 0.90),
+        "bottom_right": (0.94, 0.90),
+        "top_left": (0.04, 0.10),
+        "top_right": (0.94, 0.10),
+    }
+    return table.get(str(pos or "").strip().lower(), (0.94, 0.90))
 
 
 # ----------------------------------------------------------------- 导出设置

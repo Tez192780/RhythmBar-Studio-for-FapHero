@@ -25,6 +25,12 @@ def _setup_crash_log() -> None:
         import traceback
 
         path = os.path.join(tempfile.gettempdir(), "rhythmbar.log")
+        # 日志轮转：超过 2 MB 就滚一份，避免长期使用无限增大
+        try:
+            if os.path.isfile(path) and os.path.getsize(path) > 2 * 1024 * 1024:
+                os.replace(path, path + ".1")
+        except OSError:
+            pass
         log = open(path, "a", encoding="utf-8", buffering=1)
         sys.stdout = log
         sys.stderr = log

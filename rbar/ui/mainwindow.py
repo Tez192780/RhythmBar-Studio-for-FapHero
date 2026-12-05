@@ -387,6 +387,8 @@ class MainWindow(QMainWindow):
 
         m_help = self.menuBar().addMenu("帮助")
         m_help.addAction(act("快捷键与用法", self.show_help))
+        m_help.addAction(act("打开日志文件", self.open_log_file,
+                             tip="排查崩溃/启动失败时用；日志在系统临时目录"))
         m_help.addAction(act("关于", self.show_about))
 
         # 语言（三个选项互斥）
@@ -2142,7 +2144,13 @@ class MainWindow(QMainWindow):
             dlg.close()
             QApplication.restoreOverrideCursor()
             if getattr(res, "cancelled", False):
-                self.statusBar().showMessage(i18n.tr("导出已取消"), 5000)
+                # ffmpeg 已经写出了一部分文件，留着会让用户误以为是完整视频
+                try:
+                    if res.path and os.path.isfile(res.path):
+                        os.remove(res.path)
+                except OSError:
+                    pass
+                self.statusBar().showMessage(i18n.tr("导出已取消（已删除未完成的文件）"), 5000)
                 return
             dur = time.perf_counter() - started
             self.statusBar().showMessage(i18n.trf("导出完成：{path}", path=res.path), 15000)
@@ -2387,6 +2395,21 @@ class MainWindow(QMainWindow):
             "  数字 1~9 切换音符类型　Q/W 上下换行　L 设循环　M 节拍器\n"
             "  Ctrl+0 缩放适应　Ctrl+E 导出视频　Ctrl+Shift+E 导出当前帧 PNG\n"
             "  Ctrl+Shift+V 导入参考视频　Ctrl+U 检查更新（菜单栏顶上那一项）")
+
+    def open_log_file(self) -> None:
+        """打开（或定位）崩溃/启动日志，方便用户反馈问题时附上。"""
+        import tempfile
+
+        path = os.path.join(tempfile.gettempdir(), "rhythmbar.log")
+        if not os.path.isfile(path):
+            QMessageBox.information(
+                self, i18n.tr("打开日志文件"),
+                i18n.trf("还没有日志文件（说明这次没有崩溃）。\n路径：{p}", p=path))
+            return
+        self._open_folder(os.path.dirname(path))
+        QMessageBox.information(
+            self, i18n.tr("打开日志文件"),
+            i18n.trf("日志已打开所在文件夹：\n{p}", p=path))
 
     def show_about(self) -> None:
         QMessageBox.about(

@@ -31,6 +31,8 @@ class ScorePanel(QWidget):
         self._last_rows: list[tuple[str, dict]] = []
         self._last_kind = ""          # "card" | "table"
         self._busy = False
+        self._score_sig = None        # 打分时的谱面指纹
+        self._stale = False           # 谱面改过、结果可能过期
 
         inner = QWidget()
         root = QVBoxLayout(inner)
@@ -151,6 +153,7 @@ class ScorePanel(QWidget):
         self.btn_png.clicked.connect(self._save_png)
         self.rb_files.toggled.connect(lambda _on: self._update_source_label())
         self.rb_project.toggled.connect(lambda _on: self._update_source_label())
+        self.doc.changed.connect(self._on_doc_changed)
         self.refresh()
 
     # ------------------------------------------------------------- 语言
@@ -184,6 +187,30 @@ class ScorePanel(QWidget):
             name = os.path.basename(path) if path else tr("未命名工程")
             self.lbl_src.setText(trf("{name}（{n} 个音符）",
                                      name=name, n=len(self.doc.project.chart.notes)))
+
+    def _chart_sig(self):
+        """谱面指纹：音符数 + 时间/长条总和。够便宜，一改就能发现。"""
+        notes = self.doc.project.chart.notes
+        return (len(notes),
+                round(sum(float(n.t) for n in notes), 3),
+                round(sum(float(n.dur or 0.0) for n in notes), 3))
+
+    def _on_doc_changed(self, _label: str = "") -> None:
+        if not self._last_rows:
+            return
+        sig = self._chart_sig()
+        if sig != self._score_sig and not self._stale:
+            self._stale = True
+            self._update_state()
+
+    def _update_state(self) -> None:
+        parts = []
+        if self._last_rows:
+            parts.append(trf("{n} 项 · 模型 {v}",
+                             n=len(self._last_rows), v=model.MODEL_VERSION))
+        if self._stale:
+            parts.append(tr("谱面已修改，分数可能已过期（重新点「评分」）"))
+        self.lbl_state.setText("　·　".join(parts))
 
     def _bpm(self):
         v = float(self.sp_bpm.value())
@@ -255,6 +282,8 @@ class ScorePanel(QWidget):
 
         self._last_rows = rows
         self._last_kind = "card" if len(rows) == 1 else "table"
+        self._score_sig = self._chart_sig()
+        self._stale = False
         if rows:
             self._render_result()
         else:
@@ -263,7 +292,7 @@ class ScorePanel(QWidget):
         if bad:
             self.lbl_state.setText(trf("{ok} 项成功，{bad} 项失败", ok=len(rows), bad=len(bad)))
         elif rows:
-            self.lbl_state.setText(trf("{n} 项 · 模型 {v}", n=len(rows), v=model.MODEL_VERSION))
+            self._update_state()
 
     def batch_table(self) -> None:
         if not self._files:

@@ -119,14 +119,15 @@ def main() -> int:
     p.render.beat_counter = True
     p.render.beat_counter_mode = "notes"
     rr = BarRenderer(p)
-    count_t = rr.beat_count(t)
+    text_notes = rr._count_text(t)
     expect = sum(1 for nn in p.chart.notes if nn.t <= t)
-    check("notes 模式计数=已命中音符数", count_t == expect, f"{count_t} vs {expect}")
+    check("notes 模式计数=已命中音符数", text_notes.endswith(f" {expect}"),
+          f"{text_notes} vs 期望 {expect}")
     p.render.beat_counter_mode = "beats"
-    beat0 = rr.beat_count(t)
+    text_beats = rr._count_text(t)
     tm = p.chart.timemap
-    check("beats 模式计数=按 BPM 的拍号", beat0 == int(tm.beat(t)),
-          f"{beat0} vs {int(tm.beat(t))}")
+    check("beats 模式计数=按 BPM 的拍号", text_beats.endswith(f" {int(tm.beat(t))}"),
+          f"{text_beats} vs 期望 {int(tm.beat(t))}")
     p.render.beat_counter_mode = "notes"
 
     # ---------------------------------------------------- 存档兼容

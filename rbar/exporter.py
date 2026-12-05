@@ -355,6 +355,12 @@ def export_video(
         proc.stdin.close()
         code = proc.wait()
         if cancelled:
+            # 取消时把已经写出的半成品删掉，避免被当成完整视频
+            try:
+                if os.path.isfile(out_path):
+                    os.remove(out_path)
+            except OSError:
+                pass
             return ExportResult(out_path, done, time.time() - started, True)
         if code != 0:
             tail = "\n".join(errors[-6:]) or f"ffmpeg 退出码 {code}"
