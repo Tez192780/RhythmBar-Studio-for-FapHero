@@ -60,6 +60,7 @@ from ..updater import PAGE as RELEASES_PAGE, pick_asset
 from .dialogs import BpmSegmentDialog, FillRangeDialog, TapTempoDialog
 from .panels import (ChartPanel, ExportPanel, NoteTypePanel, SettingsPanel,
                      StatsPanel, StylePanel)
+from .score_panel import ScorePanel
 from .preview import PreviewWidget, RefFrameWidget, SpectrumWidget
 from .timeline import TimelineWidget, fmt_time
 
@@ -199,12 +200,14 @@ class MainWindow(QMainWindow):
         self.panel_style.time_provider = lambda: self.position_ms
         self.panel_stats = StatsPanel(self.doc)
         self.panel_stats.time_provider = lambda: self.position_ms
+        self.panel_score = ScorePanel(self.doc)
         self.panel_export = ExportPanel(self.doc)
         self.panel_settings = SettingsPanel(self.doc, self.settings)
         tabs = QTabWidget()
         tabs.addTab(self.panel_chart, "谱面 / BPM")
         tabs.addTab(self.panel_style, "外观")
         tabs.addTab(self.panel_stats, "文字与统计")
+        tabs.addTab(self.panel_score, "难度评分")
         tabs.addTab(self.panel_export, "导出")
         tabs.addTab(self.panel_settings, "设置")
         dock2 = QDockWidget("工程设置", self)
@@ -629,6 +632,7 @@ class MainWindow(QMainWindow):
         self.panel_chart.refresh()
         self.panel_style.refresh()
         self.panel_export.refresh()
+        self.panel_score.refresh()
         self.a_undo.setEnabled(self.doc.can_undo())
         self.a_redo.setEnabled(self.doc.can_redo())
         self.timeline.update()
