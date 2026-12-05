@@ -87,6 +87,11 @@ class ScorePanel(QWidget):
         row_run.addWidget(self.btn_batch)
         row_run.addWidget(self.lbl_state, 1)
         v1.addLayout(row_run)
+
+        self.lbl_calib = QLabel("")
+        self.lbl_calib.setWordWrap(True)
+        self.lbl_calib.setStyleSheet("color:#8b949e;")
+        v1.addWidget(self.lbl_calib)
         root.addWidget(box1)
 
         # ------------------------------------------------------------ 评分结果
@@ -119,6 +124,11 @@ class ScorePanel(QWidget):
         row_out2.addStretch(1)
         v2.addLayout(row_out2)
 
+        self.lbl_disc = QLabel("")
+        self.lbl_disc.setWordWrap(True)
+        self.lbl_disc.setStyleSheet("color:#8b949e;")
+        v2.addWidget(self.lbl_disc)
+
         self.lbl_model = QLabel(trf("评分模型 {v} · 移植自 BeatBar Difficulty Scorer（MIT）",
                                     v=model.MODEL_VERSION))
         self.lbl_model.setStyleSheet("color:#8b949e;")
@@ -150,6 +160,9 @@ class ScorePanel(QWidget):
 
     # ------------------------------------------------------------- 刷新
     def refresh(self) -> None:
+        lang = self._lang()
+        self.lbl_calib.setText(si18n.t(lang, "calib_note"))
+        self.lbl_disc.setText(si18n.t(lang, "disc_full"))
         self._update_source_label()
         if self._last_rows:
             self._render_result()

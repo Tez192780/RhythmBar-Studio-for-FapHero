@@ -50,8 +50,9 @@ def render(m, name="", lang="zh", note=""):
              f"{i18n.t(lang,'c_peak')} {m.get('max_eff', m['max_rate']):.2f} Hz"
              f" ({i18n.t(lang,'c_raw')} {m['max_rate']:.2f})")
     L.append("─" * w)
-    L.append(f"  {i18n.t(lang,'c_s'):22s}{m['S']:8.1f}   "
-             f"({i18n.t(lang, 'level_%d' % model.level_index(m['S']))})")
+    lvl_name = i18n.t(lang, 'level_%d' % model.level_index(m['S']))
+    lvl = i18n.t(lang, 'rank_fmt').format(no=model.level_no(m['S']), name=lvl_name)
+    L.append(f"  {i18n.t(lang,'c_s'):22s}{m['S']:8.1f}   ({lvl})")
     L.append(f"  {i18n.t(lang,'c_speak'):22s}{m['S_peak']:8.1f}")
     L.append(f"  {i18n.t(lang,'c_r60'):22s}{m['R60']:8.2f} Hz")
     L.append(f"  {i18n.t(lang,'c_thi'):22s}{m['T_hi']:8.0f} s")
@@ -67,6 +68,8 @@ def render(m, name="", lang="zh", note=""):
     if note:
         L.append("─" * w)
         L.append("  " + note)
+    L.append("─" * w)
+    L.append("  " + i18n.t(lang, "disc_short"))
     L.append("═" * w)
     return "\n".join(L)
 

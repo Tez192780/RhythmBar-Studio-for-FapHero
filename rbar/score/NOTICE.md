@@ -32,3 +32,11 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## 本程序的改动（与上游的差异）
+
+- **等级刻度**：上游 v0.10 用 5 档（练手级 / 常规 / 高挑战 / 顶级 / 超出经典量级），
+  本程序改为 **10 档 + 10+**（低分段密、高分段疏，150 以上统一 10+），
+  并在评分卡、PNG、界面中加入「分数只描述强度、不作优劣比较」的免责说明。
+  刻度与文案的改动**不影响任何分数**（S / S_peak / R60 / T_hi / N_ch / rest 等数值与上游完全一致）。
+- 新增 Qt 面板、PNG 评分卡、JSON 导出、批量对比。

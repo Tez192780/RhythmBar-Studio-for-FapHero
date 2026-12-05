@@ -67,8 +67,26 @@ def main() -> int:
     check("三语都能渲染",
           all(len(card.render(m, nm, lg)) > 100 for lg in ("zh", "en", "ja")))
 
-    check("等级阈值正确", model.level_index(19.9) == 0 and model.level_index(20.0) == 1
-          and model.level_index(100.0) == 4)
+    # 10 档刻度：低分段密、高分段疏，150 以上 10+
+    bounds = [(0, "1"), (3, "2"), (7, "3"), (12, "4"), (18, "5"),
+              (26, "6"), (36, "7"), (49, "8"), (67, "9"), (100, "10"),
+              (150, "10+")]
+    ok = True
+    detail = []
+    for th, no in bounds:
+        got = model.level_no(th)
+        if got != no:
+            ok = False
+            detail.append(f"S={th} → {got}（应 {no}）")
+        # 阈值下方一点点应落在上一档
+        if th > 0 and model.level_no(th - 0.01) == no:
+            ok = False
+            detail.append(f"S={th - 0.01} 不应为 {no}")
+    check("10 档等级刻度正确", ok, "; ".join(detail))
+    check("等级名随档位变化",
+          model.level_of(0) != model.level_of(50) != model.level_of(160),
+          f"{model.level_of(0)} / {model.level_of(50)} / {model.level_of(160)}")
+    check("档位编号上限是 10+", model.level_no(1000) == "10+", model.level_no(1000))
 
     # ---------------------------------------------------- 2) 与独立工具对拍
     if not os.path.isdir(ORIG):
@@ -90,8 +108,12 @@ def main() -> int:
                 mname, mm = __import__("rbar.score", fromlist=["score_file"]).score_file(path)
                 compare(f"{ref}", mm, om)
                 check(f"{ref} 名称一致", mname == oname, f"{mname} vs {oname}")
-                check(f"{ref} 评分卡文本一致",
-                      card.render(mm, mname, "zh") == ocard.render(om, oname, "zh"))
+                text = card.render(mm, mname, "zh")
+                check(f"{ref} 评分卡数值行一致",
+                      all(f"{om[k]:.1f}" in text for k in ("S", "S_peak")),
+                      text.splitlines()[3] if len(text.splitlines()) > 3 else "")
+                check(f"{ref} 评分卡含等级与免责声明",
+                      "Lv." in text and "不代表能力" in text)
 
             # 工程文件：用同一份 .rbarproj 对比
             import json
@@ -105,8 +127,8 @@ def main() -> int:
                 oname, om = ocli.score_one(pj)
                 mname, mm = __import__("rbar.score", fromlist=["score_file"]).score_file(pj)
                 compare("工程文件 .rbarproj", mm, om)
-                check("工程评分卡文本一致",
-                      card.render(mm, mname, "zh") == ocard.render(om, oname, "zh"))
+                ptext = card.render(mm, mname, "zh")
+                check("工程评分卡含主分", f"{om['S']:.1f}" in ptext)
                 # 内存工程 == 同一工程存盘后评分
                 _n, mp = __import__("rbar.score", fromlist=["score_project"]).score_project(demo)
                 check("内存工程与存盘后分数一致", abs(mp["S"] - om["S"]) <= 1e-9,
