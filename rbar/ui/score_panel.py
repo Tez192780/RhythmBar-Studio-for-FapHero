@@ -17,7 +17,7 @@ from ..doc import Doc
 from ..tasks import Task
 from ..i18n import current_language, tr, trf
 from ..score import card, i18n as si18n, model
-from .panels import _scroll
+from .widgets import _scroll
 
 
 class ScorePanel(QWidget):
@@ -200,7 +200,7 @@ class ScorePanel(QWidget):
         return id(self.doc.project), self.doc.note_revision
 
     def _on_doc_changed(self, _label: str = "") -> None:
-        if self.doc.last_changes & {"notes", "patches"}:
+        if self.doc.last_changes.notes_changed:
             self._update_source_label()
         if self._score_sig is not None and not self._stale and self._score_sig != self._chart_sig():
             self._stale = True

@@ -4,6 +4,7 @@ import random
 from pathlib import Path
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from rbar.core import clips, notes, tempo
 from rbar.doc import Doc
 from rbar.model import Note, StatSegment, MediaClip
 from rbar.timing import TimeMap, BpmSegment
@@ -80,6 +81,56 @@ class EditingTest(unittest.TestCase):
         for i in rng.sample(range(len(states)), len(states)):
             d.jump_to_history(i)
             self.assertEqual(p.to_dict(), states[i])
+
+    def test_split_move_and_reject_overlap(self):
+        d = Doc()
+        p = d.project
+        group, _, _ = clips.insert_media(d, 'both.mp4', 'append', 0, audio_ms=2000, video_ms=2000)
+        audio = next(c for c in group if c.kind == 'audio')
+        d.add_notes('hold', [Note(800, dur=600, clip_id=audio.id)])
+        before = p.to_dict()
+        self.assertTrue(clips.split(d, audio, 1000))
+        self.assertEqual([(n.t, n.dur) for n in p.chart.notes], [(800, 200), (1000, 400)])
+        d.begin(include_clips=True)
+        move = clips.ClipMove(p, p.audio_clips[1])
+        self.assertTrue(move.try_move(150))
+        self.assertFalse(move.try_move(-150))
+        self.assertEqual([c.offset_ms for c in move.group], [1150, 1150])
+        self.assertEqual(p.chart.notes[1].t, 1150)
+        d.commit('move')
+        d.jump_to_history(2)
+        self.assertEqual(p.to_dict(), before)
+
+    def test_note_commands(self):
+        d = Doc()
+        p = d.project
+        self.assertEqual(notes.fill(d, [100, 100, 200], ['cyan'], None), 2)
+        d.set_selection(p.chart.notes)
+        notes.quantize(d)
+        self.assertEqual([n.t for n in p.chart.notes], [125, 250])
+        notes.duplicate_forward(d)
+        self.assertEqual([n.t for n in p.chart.notes], [125, 250, 625, 750])
+        notes.nudge(d, 25)
+        notes.set_type(d, 'magenta')
+        notes.extend_hold(d, 1, 0)
+        self.assertEqual(p.chart.notes[-1].end, 2775)
+        d.jump_to_history(1)
+        self.assertEqual([n.t for n in p.chart.notes], [100, 200])
+
+    def test_clip_tempo_commands(self):
+        d = Doc()
+        clip = MediaClip(path='music', offset_ms=1000, src_start_ms=500, duration_ms=2000)
+        d.project.clips.append(clip)
+        tempo.insert(d, clip, 1500, 150)
+        tempo.update(d, clip, 1, 1500, 180)
+        self.assertEqual(tempo.timeline_map(clip).bpm_at(2000), 180)
+        self.assertAlmostEqual(tempo.beats(d.project, 0)[3], 2000 + 60000 / 180)
+        tempo.remove(d, clip, 1)
+        self.assertEqual(clip.timemap.bpm_at(1500), 120)
+        tempo.unify(d, clip, 90, 750)
+        self.assertEqual(clip.timemap.ms(0), 750)
+        d.jump_to_history(2)
+        self.assertEqual(d.project.audio_clips[0].timemap.bpm_at(1500), 180)
 
     def test_grid(self):
         tm = TimeMap()

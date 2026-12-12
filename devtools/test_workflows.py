@@ -57,16 +57,16 @@ class WorkflowTest(unittest.TestCase):
             release.wait(4)
             return np.zeros((48000, 2), np.float32), 48000, None, None
 
-        with patch.object(w, '_media_worker', side_effect=late):
+        with patch.object(w.media, 'decode', side_effect=late):
             w.import_media(str(path), 'replace')
             self.assertTrue(entered.wait(2))
             current = Project()
             current.clips.append(MediaClip(path='b.wav', duration_ms=3000))
             w.set_project(current)
             release.set()
-            wait_for(lambda: not w._project_tasks.children())
+            wait_for(lambda: not w.media.children())
             self.assertEqual([c.path for c in current.clips], ['b.wav'])
-            self.assertNotIn(str(path), w._media_cache)
+            self.assertNotIn(str(path), w.media.sources)
             self.assertFalse(w.doc.dirty)
 
     def test_restore_and_insert(self):
@@ -80,12 +80,12 @@ class WorkflowTest(unittest.TestCase):
                 p.clips.append(MediaClip(path=path, kind=kind, has_audio=kind=='audio',
                                          offset_ms=i, duration_ms=1000, src_start_ms=i))
         p.chart.add(Note(1500, clip_id=p.clips[1].id))
-        with patch.object(w, '_media_worker', wraps=w._media_worker) as worker:
+        with patch.object(w.media, 'decode', wraps=w.media.decode) as worker:
             w.set_project(p)
-            wait_for(lambda: not w._restoring and not w._mix_task and not w.engine._pcm_task)
+            wait_for(lambda: not w.media.restoring and not w.media.mix_task and not w.engine._pcm_task)
             self.assertEqual(worker.call_count, 1)
         self.assertEqual(len(w.engine._pcm), 96000)
-        self.assertEqual(w._films[path].count, 24)
+        self.assertEqual(w.media.films[path].count, 24)
         w.refvideo.t_ms = 1250
         self.assertEqual(w.refvideo._active()[0], p.clips[3])
         w.engine.set_rate(.75)
@@ -105,12 +105,12 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(p.chart.notes[0].clip_id, '')
         w.doc.undo()
         self.assertIsNotNone(p.clip_by_id(p.chart.notes[0].clip_id))
-        wait_for(lambda: not w._mix_task and not w.engine._pcm_task)
+        wait_for(lambda: not w.media.mix_task and not w.engine._pcm_task)
 
     def test_bpm_out_of_order(self):
         w = self.win
         p = w.doc.project
-        w._media_cache = {k: (np.full((4800, 2), i, np.float32), 48000) for i, k in enumerate('ab')}
+        w.media.sources = {k: (np.full((4800, 2), i, np.float32), 48000) for i, k in enumerate('ab')}
         p.clips = [MediaClip(path=k, offset_ms=i*100, duration_ms=100) for i, k in enumerate('ab')]
         event = threading.Event()
         self.addCleanup(event.set)
@@ -119,13 +119,13 @@ class WorkflowTest(unittest.TestCase):
                 event.wait(5)
                 return 130, 1
             return 160, 1
-        with patch('rbar.ui.mainwindow.estimate_bpm', side_effect=estimate), patch('rbar.ui.mainwindow.estimate_offset', return_value=0):
+        with patch('rbar.services.media.estimate_bpm', side_effect=estimate), patch('rbar.services.media.estimate_offset', return_value=0):
             for clip in p.clips:
                 w.doc.state.selected_clip_id = clip.id
                 w.auto_bpm()
             wait_for(lambda: p.clips[1].timemap.bpm_at(0) == 160)
             event.set()
-            wait_for(lambda: not w._bpm_requests)
+            wait_for(lambda: not w.media.bpm_requests)
         self.assertEqual([c.timemap.bpm_at(0) for c in p.clips], [130, 160])
 
     def test_effect_stats_shortcuts(self):
@@ -180,14 +180,14 @@ class WorkflowTest(unittest.TestCase):
         w._autosave()
         w.doc.add_notes('add', [Note(200)])
         self.assertTrue(w.save_project())
-        self.assertFalse(Path(w._autosave_path(path)).exists())
+        self.assertFalse(Path(w._store.autosave_path(path)).exists())
         self.assertEqual(len(Project.load(path).chart), 2)
         with patch('rbar.storage.os.replace', side_effect=PermissionError), patch.object(QMessageBox, 'critical'):
             self.assertFalse(w._save_to(str(self.root / 'different.rbarproj')))
         self.assertEqual(w.doc.project.path, path)
         w.doc.add_notes('add', [Note(300)])
         w._autosave()
-        w._autosaves.flush()
+        w._store.flush()
         os.utime(path, (1000, 1000))
         w.set_project(Project())
         w.silent = False
@@ -247,16 +247,16 @@ class WorkflowTest(unittest.TestCase):
         samples = np.zeros((96000, 2), np.float32)
         w.a_spec.setChecked(True)
         w._media_ready('audio.wav', 'replace', (samples, 48000, None, None), 0)
-        wait_for(lambda: not w._mix_task and not w._spec_task and not w.engine._pcm_task)
+        wait_for(lambda: not w.media.mix_task and not w.media.spec_task and not w.engine._pcm_task)
         self.assertTrue(np.shares_memory(samples, w.engine.samples))
         self.assertIsNotNone(w.spec)
         old_spec = w.spec
-        old_peak = next(iter(w._peak_cache.values()))
+        old_peak = next(iter(w.media.peaks.values()))
         w.doc.project.clips[0].offset_ms = 10
         w._rebuild_media()
-        wait_for(lambda: not w._mix_task and not w._spec_task and not w.engine._pcm_task)
+        wait_for(lambda: not w.media.mix_task and not w.media.spec_task and not w.engine._pcm_task)
         self.assertIs(old_spec, w.spec)
-        self.assertIs(old_peak, next(iter(w._peak_cache.values())))
+        self.assertIs(old_peak, next(iter(w.media.peaks.values())))
         self.assertEqual(len(w.engine._pcm), 96480)
         old_id = w.engine._play_id
         w.set_project(Project())

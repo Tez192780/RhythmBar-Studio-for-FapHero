@@ -13,7 +13,7 @@ from rbar.demo import make_demo_project
 from rbar.audio import find_ffprobe, find_ffmpeg
 from rbar.exporter import export_video, check_output_writable
 from rbar.model import Project
-from rbar.ui.mainwindow import MainWindow
+from rbar.services.projects import ProjectStore
 
 
 class StorageTest(unittest.TestCase):
@@ -89,7 +89,7 @@ class StorageTest(unittest.TestCase):
         path = str(self.folder / 'A.rbarproj')
         backup = Path(path + '.autosave.backup.rbarproj')
         backup.write_bytes(b'mine')
-        MainWindow._cleanup_autosaves(path)
+        ProjectStore.cleanup_autosaves(path)
         self.assertEqual(backup.read_bytes(), b'mine')
 
     def test_invalid(self):

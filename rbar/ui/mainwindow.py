@@ -2,17 +2,11 @@
 
 from __future__ import annotations
 
-import copy
-import math
-import os
-import re
 import logging
-import threading
+import os
 import time
 
-import numpy as np
-
-from PySide6.QtCore import QObject, QElapsedTimer, QEvent, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QElapsedTimer, QEvent, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -42,24 +36,18 @@ from PySide6.QtWidgets import (
 from .. import APP_NAME, __version__
 from .. import i18n
 from .. import shortcuts
-from ..audio import (
-    AudioEngine,
-    FFMPEG_NAME,
-    decode_audio,
-    estimate_bpm,
-    estimate_offset,
-    find_ffprobe,
-    mix_clips,
-)
+from ..audio import DEFAULT_SR, AudioEngine, FFMPEG_NAME
+from ..core import clips, notes, tempo
 from ..doc import Doc
 from ..exporter import (check_output_writable, compute_range, estimate_size_mb,
-                        export_still, export_video)
-from ..model import FORMATS, ExportSettings, Note, Project
+                        export_still)
+from ..model import PROJECT_EXT, FORMATS, ExportSettings, Note, Project
 from ..settings import AppSettings
-from ..storage import AutosaveWriter
+from ..services.export import ExportJob
+from ..services.media import MediaSession
+from ..services.projects import ProjectStore
 from ..tasks import Task
 from ..theme import Theme
-from ..timing import BpmSegment
 from ..updater import PAGE as RELEASES_PAGE, pick_asset
 from .dialogs import BpmSegmentDialog, FillRangeDialog, TapTempoDialog
 from .panels import (ChartPanel, EffectPanel, ExportPanel, HistoryPanel,
@@ -70,12 +58,6 @@ from .timeline import TimelineWidget, fmt_time
 
 AUDIO_EXT = (".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".aiff", ".aif")
 VIDEO_EXT = (".mp4", ".mov", ".mkv", ".avi", ".webm", ".flv", ".wmv", ".m4v", ".ts", ".mpg", ".mpeg")
-PROJECT_EXT = ".rbarproj"
-PEAK_BUCKETS = 30000
-# 参考画面/时间轴胶片条的采样率。以前只有 4fps，预览明显发顿；12fps 更顺，
-# 3000 帧上限让 3 分钟视频仍保持 12fps，更长的视频自动降采样。
-FILMSTRIP_FPS = 12.0
-FILMSTRIP_MAX_FRAMES = 3000
 
 # 写进 rbar_settings.json 的导出偏好；输出路径、时间范围属于具体工程，不存。
 CONFIG_EXPORT_KEYS = (
@@ -100,30 +82,18 @@ class MainWindow(QMainWindow):
         self._virtual = QElapsedTimer()
         self._virtual_active = False
         self._virtual_base = 0.0
-        self._export_cancel = threading.Event()
-        self._export_task: Task | None = None
-        self._media_cache: dict[str, tuple] = {}   # 路径 -> (samples, sr)
-        self._films: dict[str, object] = {}        # 路径 -> Filmstrip
-        self._peaks = None
+        self._export_task: ExportJob | None = None
+        self.media = MediaSession(self)
         self._zoomed_once = False
         self.spec = None                 # 兼容旧测试：第一段音频的频谱
         self._clip_specs: dict[str, object] = {}   # clip_id -> Spectrogram
-        self._spec_task: Task | None = None
         self._update_task: Task | None = None      # 检查更新
-        self._project_tasks = QObject(self)
-        self._generation = 0
-        self._restore_queue = []
-        self._restoring = False
-        self._mix_task = None
-        self._peak_cache = {}
-        self._spec_cache = {}
-        self._bpm_requests = {}
         self._closed = False
         self._last_tap_at = 0.0
         self._last_ui_pos = -1.0
         self._media_busy = False
         self._ctrl_tool_prev: str | None = None
-        self._autosaves = AutosaveWriter()
+        self._store = ProjectStore()
         self._last_autosave = time.time()
         self._fps_t = time.perf_counter()
         self._last_status = 0.0
@@ -501,6 +471,13 @@ class MainWindow(QMainWindow):
         self.doc.changed.connect(self._on_document_change)
         self.doc.selectionChanged.connect(self.on_selection_changed)
         self.doc.dirtyChanged.connect(self._on_dirty)
+        self.media.failed.connect(self._task_failed)
+        self.media.bpmReady.connect(self._auto_bpm_done)
+        self.media.mixReady.connect(self._mix_ready)
+        self.media.spectraReady.connect(self._spectra_ready)
+        self.media.restored.connect(self._media_restored)
+        self.media.missingDecoder.connect(lambda: self.statusBar().showMessage(
+            i18n.tr("找不到 ffmpeg，工程里的媒体没有恢复；请在「设置」里指定 ffmpeg 后重新打开"), 9000))
         self.engine.error.connect(self._task_failed)
         self.engine.stateChanged.connect(self._on_play_state)
         self.engine.finished.connect(lambda: self._on_play_state(False))
@@ -563,44 +540,9 @@ class MainWindow(QMainWindow):
             self._info("先选片段", "先在视频轨或音频轨点击选中要切分的片段。")
             return
         cut = float(self.position_ms)
-        if not c.contains_time(cut) or cut - c.offset_ms < 2.0 or c.end_ms() - cut < 2.0:
+        if not clips.split(self.doc, c, cut):
             self._info("切分位置无效", "把当前时间移到片段内部再切分。")
             return
-        import uuid
-        group = self.doc.project.linked_clips(c)
-        before = self.doc.snapshot(include_clips=True)
-        right_link = uuid.uuid4().hex[:10]
-        new_clips = []
-        for old in group:
-            if not old.contains_time(cut):
-                continue
-            left_dur = cut - old.offset_ms
-            right_dur = old.end_ms() - cut
-            if left_dur < 2 or right_dur < 2:
-                continue
-            right = old.clone()
-            right.offset_ms = cut
-            right.src_start_ms = old.timeline_to_source(cut)
-            right.duration_ms = right_dur
-            right.link_id = right_link if old.link_id else ""
-            old.duration_ms = left_dur
-            new_clips.append(right)
-            if old.kind == "audio":
-                for n in list(self.doc.project.chart.notes):
-                    if n.clip_id != old.id:
-                        continue
-                    if n.t >= cut:
-                        n.clip_id = right.id
-                    elif n.t + n.dur > cut > n.t:
-                        # 长条跨切点：拆成两条
-                        right_n = Note(cut, n.type, n.lane, n.end - cut, n.side, right.id)
-                        n.dur = cut - n.t
-                        self.doc.project.chart.notes.append(right_n)
-        if not new_clips:
-            self.doc.cancel()
-            return
-        self.doc.project.clips.extend(new_clips)
-        self.doc.commit_external("切分片段", before)
         self._rebuild_media()
         self.statusBar().showMessage(
             i18n.trf("已切分片段：{name}", name=c.label), 3000)
@@ -609,15 +551,7 @@ class MainWindow(QMainWindow):
         c = self._selected_clip()
         if c is None:
             return
-        group = self.doc.project.linked_clips(c)
-        ids = {x.id for x in group}
-        before = self.doc.snapshot(include_clips=True)
-        self.doc.project.clips = [x for x in self.doc.project.clips if x.id not in ids]
-        self.doc.project.chart.notes = [
-            n for n in self.doc.project.chart.notes if n.clip_id not in ids]
-        self.doc.state.selected_clip_id = ""
-        self.doc.clear_selection()
-        self.doc.commit_external("删除片段", before)
+        clips.delete(self.doc, c)
         self._rebuild_media()
         self.panel_chart.refresh()
 
@@ -702,16 +636,16 @@ class MainWindow(QMainWindow):
             self.panel_stats.refresh()
         if fields & {"render", "clips", "timemap"}:
             self.panel_chart.refresh()
-        if fields & {"clips", "timemap", "timing"}:
+        if fields.timing_changed:
             self._push_beats()
         if "size" in fields:
             self.panel_export.refresh()
         if "effects" in fields:
             self.panel_effect.sync()
-        if fields & {"notes", "patches", "clips", "render"}:
+        if fields.notes_changed or fields & {"clips", "render"}:
             self.panel_export.refresh_estimate()
             self._update_counts()
-        if fields - {"visual", "export", "timing", "size"}:
+        if fields.history_changed:
             self.panel_history.refresh()
             self.a_undo.setEnabled(self.doc.can_undo())
             self.a_redo.setEnabled(self.doc.can_redo())
@@ -720,24 +654,7 @@ class MainWindow(QMainWindow):
             self.preview.update()
 
     def _push_beats(self) -> None:
-        """把各音频片段的节拍拼起来喂给节拍器；空档没有节拍。"""
-        if not self.doc.project.audio_clips:
-            try:
-                beats = self.doc.project.chart.timemap.grid_lines(
-                    0.0, self.engine.duration_ms or 60000.0, 1.0, limit=None)
-            except Exception:
-                beats = []
-            self.engine.set_beats(beats)
-            return
-        beats: list[float] = []
-        for c in self.doc.project.audio_clips:
-            try:
-                srcs = c.timemap.grid_lines(c.src_start_ms, c.source_end_ms(),
-                                            1.0, limit=None)
-            except Exception:
-                srcs = []
-            beats.extend(c.source_to_timeline(s) for s in srcs)
-        self.engine.set_beats(sorted(beats))
+        self.engine.set_beats(tempo.beats(self.doc.project, self.engine.duration_ms))
 
     def _sync_view_actions(self) -> None:
         """工程/状态切换后把菜单、工具栏、循环勾选框同步到 EditorState。"""
@@ -845,7 +762,7 @@ class MainWindow(QMainWindow):
             return max(0.0, self.engine.position_ms() + self.engine.latency_ms)
         if self._virtual_active:
             return self._virtual_base + self._virtual.elapsed() * self.engine.rate
-        return self.engine._seek_ms
+        return self.engine.seek_position_ms
 
     def toggle_play(self) -> None:
         if self.engine.playing or self.engine.play_pending or self._virtual_active:
@@ -854,10 +771,10 @@ class MainWindow(QMainWindow):
             self.play()
 
     def play(self) -> None:
-        if self._mix_task is not None or self._restoring:
+        if self.media.mix_task is not None or self.media.restoring:
             self.statusBar().showMessage("正在准备媒体，请稍后播放", 2000)
             return
-        pos = self.engine._seek_ms
+        pos = self.engine.seek_position_ms
         st = self.doc.state
         if st.loop_on and not (st.loop_a <= pos < st.loop_b):
             pos = st.loop_a
@@ -874,7 +791,7 @@ class MainWindow(QMainWindow):
         if self._virtual_active:
             self._virtual_base = self.position_ms
             self._virtual_active = False
-            self.engine._seek_ms = self._virtual_base     # 下次 play() 从暂停处继续
+            self.engine.seek(self._virtual_base)
             self._on_play_state(False)
 
     def seek(self, ms: float) -> None:
@@ -958,7 +875,7 @@ class MainWindow(QMainWindow):
         self.preview.set_safe_area(bool(on))
 
     def _toggle_ref(self, on: bool) -> None:
-        self.refvideo.setVisible(bool(on) and bool(self._films))
+        self.refvideo.setVisible(bool(on) and bool(self.media.films))
 
     def _toggle_film(self, on: bool) -> None:
         self.doc.state.show_video = bool(on)
@@ -985,83 +902,21 @@ class MainWindow(QMainWindow):
         self.spectrum.setVisible(self.a_live.isChecked())
 
     # ============================================================== 频谱
-    def _audio_slices(self):
-        for clip in self.doc.project.audio_clips:
-            got = self._media_cache.get(clip.path)
-            if not clip.has_audio or got is None:
-                continue
-            samples, sr = got
-            start = max(0, round(clip.src_start_ms * sr / 1000))
-            stop = round(clip.source_end_ms() * sr / 1000) if clip.duration_ms else len(samples)
-            seg = samples[start:stop]
-            if len(seg):
-                key = (clip.path, id(samples), start, len(seg), sr)
-                yield clip, key, seg, sr
-
     def start_spectrogram(self) -> None:
-        if self._closed or not self.a_spec.isChecked() or self._spec_task is not None:
-            return
-        inputs = [(c.id, key, seg, sr) for c, key, seg, sr in self._audio_slices()]
-        if not inputs:
-            return
-        previous = self._spec_cache.copy()
-        t0 = time.perf_counter()
+        if not self._closed and self.a_spec.isChecked() and self.media.start_spectrogram(self.doc.project):
+            self._spec_start = time.perf_counter()
+            self.statusBar().showMessage(i18n.tr("正在计算频谱图…"))
 
-        def work(is_cancelled):
-            from ..audio import spectrogram
+    def _spectra_ready(self, specs):
+        self._clip_specs = specs
+        self.spec = next(iter(specs.values()), None)
+        self.timeline.set_spectrograms(specs if self.a_spec.isChecked() else {})
+        frames = sum(getattr(s, "frames", 0) for s in specs.values())
+        self.statusBar().showMessage(
+            i18n.trf("频谱图完成（{sec:.1f}s，{frames} 列）", sec=time.perf_counter()-self._spec_start, frames=frames), 4000)
 
-            def check(*_):
-                if is_cancelled():
-                    raise RuntimeError("已取消")
-
-            cache = {}
-            for _, key, seg, sr in inputs:
-                check()
-                if key not in cache:
-                    cache[key] = previous[key] if key in previous else spectrogram(seg, sr, progress=check)
-            return cache, {cid: cache[key] for cid, key, _, _ in inputs}
-
-        def on_done(result):
-            self._spec_task = None
-            self._spec_cache, specs = result
-            self._clip_specs = specs
-            self.spec = next(iter(specs.values()), None)
-            self.timeline.set_spectrograms(specs if self.a_spec.isChecked() else {})
-            frames = sum(getattr(s, "frames", 0) for s in specs.values())
-            self.statusBar().showMessage(
-                i18n.trf("频谱图完成（{sec:.1f}s，{frames} 列）", sec=time.perf_counter()-t0, frames=frames), 4000)
-
-        def on_fail(msg):
-            self._spec_task = None
-            logging.warning("频谱失败：%s", msg)
-
-        self.statusBar().showMessage(i18n.tr("正在计算频谱图…"))
-        self._spec_task = Task(work, parent=self._project_tasks, cancellable=True)
-        self._spec_task.done.connect(on_done)
-        self._spec_task.failed.connect(on_fail)
-        self._spec_task.start()
-
-    # ============================================================ 参考视频
     def _video_len(self) -> float:
-        """媒体总长度（取所有片段末端）。
-
-        旧工程/异常片段的 duration_ms 可能是 0；这时用已解码的缓存长度兜底，
-        否则整条时间轴会被压成 1 秒。
-        """
-        ends: list[float] = []
-        for c in self.doc.project.clips:
-            dur = float(c.duration_ms)
-            if dur <= 0:
-                got = self._media_cache.get(c.path)
-                if got is not None:
-                    samples, sr = got
-                    dur = samples.shape[0] * 1000.0 / max(1, sr)
-            if dur > 0:
-                ends.append(float(c.offset_ms) + dur)
-        return max(ends) if ends else 0.0
-
-    def _update_duration(self) -> None:
-        self.timeline.set_duration(max(self.engine.duration_ms, self._video_len()))
+        return self.media.duration_ms(self.doc.project)
 
     def import_video(self, path: str | None = None) -> None:
         """导入参考视频（也可以直接拖进窗口）。"""
@@ -1114,7 +969,7 @@ class MainWindow(QMainWindow):
         """
         if not path or not os.path.isfile(path):
             return
-        if self._media_busy or self._restoring:
+        if self._media_busy or self.media.restoring:
             self._info("正在导入", "上一段媒体还在解码，请稍等几秒再试。")
             return
         ff = self.settings.ffmpeg
@@ -1131,36 +986,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"正在导入：{os.path.basename(path)} …")
         self.setCursor(Qt.BusyCursor)
         self._media_busy = True
-        task = Task(self._media_worker, path, is_video, ff, None if is_video else True,
-                    cancellable=True, parent=self._project_tasks)
-        task.done.connect(lambda res: self._media_ready(path, mode, res, position))
-        task.failed.connect(self._media_failed)
-        task.start()
-
-    @staticmethod
-    def _media_worker(path, is_video, ffmpeg, has_audio, *, is_cancelled):
-        """Probe and decode off the UI thread. None means detect the audio track."""
-        from concurrent.futures import ThreadPoolExecutor
-        from ..video import extract_filmstrip, probe_audio_stream, probe_video
-
-        ffprobe = find_ffprobe(ffmpeg)
-        if has_audio is None:
-            has_audio = probe_audio_stream(path, ffprobe).get("has")
-        if is_cancelled():
-            raise RuntimeError("已取消")
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            audio = (pool.submit(decode_audio, path, ffmpeg=ffmpeg, is_cancelled=is_cancelled)
-                     if has_audio else None)
-            info = film = None
-            if is_video:
-                info = probe_video(path, ffprobe)
-                film = extract_filmstrip(path, info, ffmpeg, target_fps=FILMSTRIP_FPS,
-                                         thumb_h=72, max_frames=FILMSTRIP_MAX_FRAMES,
-                                         is_cancelled=is_cancelled)
-            samples, sr = audio.result() if audio else (None, 48000)
-        if samples is not None and not samples.size:
-            raise ValueError("没有可用的音频数据")
-        return samples, sr, info, film
+        self.media.import_file(path, is_video, ff,
+                               lambda res: self._media_ready(path, mode, res, position), self._media_failed)
 
     def _media_failed(self, msg: str) -> None:
         self._media_busy = False
@@ -1168,9 +995,6 @@ class MainWindow(QMainWindow):
         self._task_failed(msg)
 
     def _media_ready(self, path: str, mode: str, res, position: float) -> None:
-        from ..model import MediaClip
-        import uuid
-
         self._media_busy = False
         self.unsetCursor()
         samples, sr, info, film = res
@@ -1178,63 +1002,20 @@ class MainWindow(QMainWindow):
         if not is_video and samples is None:
             self._warn("导入失败", "没有可用的音视频轨道。")
             return
-        project = self.doc.project
-        if mode == "insert" and any(c.offset_ms < position < c.end_ms() for c in project.clips):
-            self._warn("无法插入", "插入点位于片段内部，请先切分片段或选择片段边界。")
-            return
-        before = self.doc.snapshot(include_clips=True)
-        if samples is not None:
-            self._media_cache[path] = (samples, sr)
-        if film is not None:
-            self._films[path] = film
-
         audio_ms = (samples.shape[0] * 1000.0 / sr) if samples is not None else 0.0
         video_ms = 0.0
         if is_video and film is not None and getattr(film, "count", 0):
             video_ms = float(film.times[-1]) + float(film.step_ms)
         if info is not None:
             video_ms = max(video_ms, float(info.duration_ms or 0.0))
-        group_dur = max(audio_ms, video_ms, 1000.0)
-
-        clips = self.doc.project.clips
-        if mode == "replace":
-            clips.clear()
-            start = 0.0
-        elif mode == "insert":
-            start = position
-            moved = {c.id for c in clips if c.offset_ms >= start}
-            for c in clips:
-                if c.id in moved:
-                    c.offset_ms += group_dur
-            for note in project.chart.notes:
-                if note.clip_id in moved:
-                    note.t += group_dur
-        else:                                   # append
-            start = self.doc.project.media_end_ms()
-
-        link = uuid.uuid4().hex[:10] if is_video and samples is not None else ""
-        made: list[MediaClip] = []
-        if is_video:
-            made.append(MediaClip(path=path, kind="video", offset_ms=start,
-                                  duration_ms=max(video_ms, 1000.0),
-                                  name=os.path.basename(path), has_audio=False,
-                                  link_id=link))
-        if samples is not None:
-            made.append(MediaClip(path=path, kind="audio", offset_ms=start,
-                                  duration_ms=max(audio_ms, 1000.0),
-                                  name=(os.path.basename(path) + "（音频）") if is_video
-                                  else os.path.basename(path),
-                                  has_audio=True, link_id=link))
-        clips.extend(made)
-
-        unbound = 0
-        if mode == "replace":
-            for note in project.chart.notes:
-                owner = project.audio_clip_at(note.t)
-                note.clip_id = owner.id if owner else ""
-                if owner is None:
-                    unbound += 1
-        self.doc.commit_external("导入媒体", before)
+        try:
+            made, group_dur, unbound = clips.insert_media(
+                self.doc, path, mode, position, audio_ms=audio_ms if samples is not None else None,
+                video_ms=video_ms if is_video else None)
+        except ValueError as exc:
+            self._warn("无法插入", str(exc))
+            return
+        self.media.remember(path, res)
         self._rebuild_media()
         if made:
             target = next((c for c in made if c.kind == "audio"), made[0])
@@ -1245,13 +1026,13 @@ class MainWindow(QMainWindow):
             self.seek(0.0)
         self.settings.remember_dir(path)
         self.settings.save()
-        self.refvideo.setVisible(self.a_ref.isChecked() and bool(self._films))
+        self.refvideo.setVisible(self.a_ref.isChecked() and bool(self.media.films))
         mode_txt = {"replace": "替换并载入", "append": "追加到末尾", "insert": "插入到当前时间"}[mode]
         kind_txt = ("视频+分离音频" if is_video and samples is not None
                     else ("视频（无声）" if is_video else "音频"))
         self.statusBar().showMessage(
             f"已{mode_txt}：{os.path.basename(path)}（{group_dur / 1000:.1f}s，{kind_txt}）"
-            f"　时间轴共 {len(clips)} 段 / {self._video_len() / 1000:.1f}s"
+            f"　时间轴共 {len(self.doc.project.clips)} 段 / {self._video_len() / 1000:.1f}s"
             + (f"　保留了 {unbound} 个未绑定音符" if unbound else ""), 9000)
         if not getattr(self, "_zoomed_once", False):
             self.timeline.zoom_to_fit()
@@ -1261,69 +1042,30 @@ class MainWindow(QMainWindow):
         """Publish clip geometry now; mix/peaks/PCM are prepared off the UI thread."""
         self.pause()
         project = self.doc.project
-        project.invalidate_clips()
-        sr = 48000
-        size = round(self._video_len() * sr / 1000)
-        inputs, keys = [], {}
-        for c, key, seg, rate in self._audio_slices():
-            if rate != sr:
-                raise ValueError("媒体解码采样率不一致")
-            keys[c.id] = key
-            pos = round(c.offset_ms * sr / 1000)
-            inputs.append((key, pos, seg))
-            size = max(size, pos + len(seg))
-        if self._mix_task is not None:
-            self._mix_task.cancel()
-        if self._spec_task is not None:
-            self._spec_task.cancel()
-            self._spec_task = None
+        sr = DEFAULT_SR
+        size = self.media.prepare_mix(project, sr)
         self._clip_specs = {}
         self.spec = None
         self.timeline.clear_spectrograms()
-        pos = self.position_ms
-        self.engine.clear()
-        self.engine.seek(pos)
-        self.engine.duration_ms = size * 1000.0 / sr
-        self.engine.sr = sr
-        self.engine.path = project.audio_clips[0].path if project.audio_clips else ""
+        path = project.audio_clips[0].path if project.audio_clips else ""
+        self.engine.begin_mix(path, size, sr, self.position_ms)
         self._push_beats()
         self.panel_export.refresh_estimate()
-        self._peaks = None
         self.timeline.set_audio(None, self.engine.duration_ms)
         self.spectrum.set_audio(None, sr)
-        video = [(c, self._films.get(c.path)) for c in project.video_clips]
+        video = [(c, self.media.films.get(c.path)) for c in project.video_clips]
         self.refvideo.set_clips(video, self.settings.ffmpeg)
         self.refvideo.setVisible(self.a_ref.isChecked() and any(fs for _, fs in video))
 
-        def update_clips():
-            self.timeline.set_clips([(c, self._films.get(c.path) if c.kind == "video" else
-                                      self._peak_cache.get(keys.get(c.id))) for c in project.clips])
+        self.timeline.set_clips(self.media.clip_items(project))
 
-        def ready(result):
-            self._mix_task = None
-            mix, self._peaks, self._peak_cache = result
-            self.engine.samples = mix
-            self.engine._rebuild()
-            self.timeline.set_audio(self._peaks, self.engine.duration_ms)
-            self.spectrum.set_audio(mix, sr)
-            update_clips()
-            if mix is not None and self.a_spec.isChecked():
-                self.start_spectrogram()
-
-        def failed(message):
-            self._mix_task = None
-            self._task_failed(message)
-
-        update_clips()
-        if not inputs:
-            self._spec_cache.clear()
-            ready((None, None, {}))
-            return
-        self._mix_task = Task(mix_clips, inputs, size, self._peak_cache.copy(), PEAK_BUCKETS,
-                              parent=self._project_tasks, cancellable=True)
-        self._mix_task.done.connect(ready)
-        self._mix_task.failed.connect(failed)
-        self._mix_task.start()
+    def _mix_ready(self, mix, peaks):
+        self.engine.install_mix(mix)
+        self.timeline.set_audio(peaks, self.engine.duration_ms)
+        self.spectrum.set_audio(mix, self.engine.sr)
+        self.timeline.set_clips(self.media.clip_items(self.doc.project))
+        if mix is not None and self.a_spec.isChecked():
+            self.start_spectrogram()
 
     # ============================================================ 播放刷新
     def _tick(self) -> None:
@@ -1346,7 +1088,7 @@ class MainWindow(QMainWindow):
         # 暂停且位置没变时不要每 16ms 重绘预览、做频谱 FFT（空闲 CPU 大头）
         if playing or pos != self._last_ui_pos:
             self._update_playhead(pos, force=False)
-        error = self._autosaves.take_error()
+        error = self._store.take_error()
         if error:
             self.statusBar().showMessage(f"自动保存失败：{error}", 10000)
         if self.doc.dirty and time.time() - self._last_autosave > 90:
@@ -1441,11 +1183,7 @@ class MainWindow(QMainWindow):
             return
         st = self.doc.state
         if st.tap_quantize and st.snap_on:
-            if clip is not None:
-                src = clip.timeline_to_source(pos)
-                pos = clip.source_to_timeline(clip.timemap.snap(src, st.snap_divisor))
-            else:
-                pos = self.doc.project.chart.timemap.snap(pos, st.snap_divisor)
+            pos = notes.snap(self.doc.project, pos, st.snap_divisor, clip)
         rows = self.doc.project.theme.active_rows()
         if not rows:
             return
@@ -1478,121 +1216,26 @@ class MainWindow(QMainWindow):
         """
         if not self._clipboard:
             return
-        rows = self.doc.project.theme.active_rows()
-        clip_rows = []
-        for d in self._clipboard:
-            t = str(d.get("type", ""))
-            clip_rows.append(rows.index(t) if t in rows else int(d.get("lane", 0)))
-        top = min(clip_rows) if clip_rows else 0
         if at_ms is None:
             tl = self.timeline
             at_ms = getattr(tl, "_mouse_ms", None) or self.position_ms
             if at_row is None:
                 r = getattr(tl, "_mouse_row", -1)
                 at_row = None if r < 0 else r
-        d_row = 0 if at_row is None else (int(at_row) - top)
-        base = float(at_ms)
-        added = []
-
-        def fn():
-            for d, crow in zip(self._clipboard, clip_rows):
-                n = Note.from_dict(d)
-                n.t = max(0.0, base + (n.t - self._clip_anchor))
-                owner = self.doc.project.audio_clip_at(n.t)
-                if owner is None and self.doc.project.audio_clips:
-                    continue
-                n.clip_id = owner.id if owner is not None else ""
-                if at_row is not None and rows:
-                    n.lane = max(0, min(len(rows) - 1, crow + d_row))
-                    n.type = rows[n.lane]
-                added.append(n)
-
-        fn()
-        if not added:
+        count = notes.paste(self.doc, self._clipboard, self._clip_anchor, at_ms, at_row)
+        if not count:
             self.statusBar().showMessage(i18n.tr("空档不能粘贴：目标位置没有音频片段"), 2000)
             return
-        self.doc.add_notes("粘贴", added)
-        self.doc.set_selection(added)
-        self.on_notes_changed()
-        self.statusBar().showMessage(i18n.trf("粘贴 {n} 个音符", n=len(added)), 2000)
+        self.statusBar().showMessage(i18n.trf("粘贴 {n} 个音符", n=count), 2000)
 
     def duplicate_forward(self) -> None:
-        sel = sorted(self.doc.selection, key=lambda n: n.t)
-        if not sel:
-            return
-        clip = self.doc.project.clip_by_id(sel[0].clip_id) or self.doc.project.audio_clip_at(sel[0].t)
-        if clip is None and self.doc.project.audio_clips:
-            return
-        if clip is not None:
-            tm = clip.timemap
-            b0 = tm.beat(clip.timeline_to_source(sel[0].t))
-            b1 = tm.beat(clip.timeline_to_source(max(n.end for n in sel)))
-        else:
-            tm = self.doc.project.chart.timemap
-            b0, b1 = tm.beat(sel[0].t), tm.beat(max(n.end for n in sel))
-        bar = 4.0
-        span = max(1.0, b1 - b0)                 # 至少一个整拍
-        if span > bar:
-            # 向上取整到整小节：向下取整会让长选区复制后和原选区重叠
-            span = math.ceil(span / bar - 1e-9) * bar
-        if clip is not None:
-            delta = (clip.source_to_timeline(tm.ms(b0 + span))
-                     - clip.source_to_timeline(tm.ms(b0)))
-        else:
-            delta = tm.ms(b0 + span) - tm.ms(b0)
-        added = []
-
-        def fn():
-            for n in sel:
-                c = copy.deepcopy(n)
-                c.t += delta
-                owner = self.doc.project.audio_clip_at(c.t)
-                if owner is None and self.doc.project.audio_clips:
-                    continue
-                c.clip_id = owner.id if owner else ""
-                added.append(c)
-
-        fn()
-        if not added:
-            return
-        self.doc.add_notes("向后复制", added)
-        self.doc.set_selection(added)
-        self.on_notes_changed()
+        notes.duplicate_forward(self.doc)
 
     def quantize_selection(self) -> None:
-        if not self.doc.selection:
-            return
-        st = self.doc.state
-
-        def fn():
-            for n in self.doc.selection:
-                clip = (self.doc.project.clip_by_id(n.clip_id)
-                        or self.doc.project.audio_clip_at(n.t))
-                if clip is not None:
-                    src = clip.timeline_to_source(n.t)
-                    n.t = clip.source_to_timeline(clip.timemap.snap(src, st.snap_divisor))
-                elif not self.doc.project.audio_clips:
-                    n.t = self.doc.project.chart.timemap.snap(n.t, st.snap_divisor)
-
-        self.doc.change_notes("量化", fn)
-        self.on_notes_changed()
+        notes.quantize(self.doc)
 
     def mirror_selection(self) -> None:
-        sel = sorted(self.doc.selection, key=lambda n: n.t)
-        if len(sel) < 2:
-            return
-        t0, t1 = sel[0].t, max(n.end for n in sel)
-
-        def fn():
-            for n in self.doc.selection:
-                n.t = t0 + (t1 - n.end)
-                if self.doc.project.audio_clips:
-                    owner = self.doc.project.audio_clip_at(n.t)
-                    if owner is not None:
-                        n.clip_id = owner.id
-
-        self.doc.change_notes("镜像", fn)
-        self.on_notes_changed()
+        notes.mirror(self.doc)
 
     def set_loop_here(self) -> None:
         st = self.doc.state
@@ -1678,15 +1321,7 @@ class MainWindow(QMainWindow):
         rows = [(k, self.doc.project.theme.style(k).name) for k in self.doc.project.theme.active_rows()]
         if not rows:
             return
-        # 对话框用“时间轴时间”展示；片段 timemap 平移到总时间轴
-        from ..timing import BpmSegment, TimeMap
-        if clip is not None:
-            tm_ui = TimeMap(
-                [BpmSegment(clip.source_to_timeline(s.time_ms), s.bpm)
-                 for s in clip.timemap.segments],
-                clip.source_to_timeline(clip.timemap.offset_ms))
-        else:
-            tm_ui = chart.timemap
+        tm_ui = tempo.timeline_map(clip) if clip is not None else chart.timemap
         dlg = FillRangeDialog(self, tm_ui, t0, t1, rows, st.current_lane,
                               st.snap_on, st.snap_divisor, dur or t1,
                               locked=locked, state=st)
@@ -1697,31 +1332,8 @@ class MainWindow(QMainWindow):
         if not times:
             self._info("没有可填充的位置", "先在时间轴上框选一段，或点「手动输入区间」。")
             return
-        keys = dlg.type_keys()
-        lane_of = {k: i for i, (k, _n) in enumerate(rows)}
-        base = len(chart)
-        new_notes: list[Note] = []
-        seen: set[tuple[float, int]] = set()
-        for i, t in enumerate(times):
-            owner = self.doc.project.audio_clip_at(t)
-            if clip is not None:
-                if not clip.contains_time(t):
-                    continue
-                owner = clip
-            elif self.doc.project.audio_clips and owner is None:
-                continue
-            k = keys[i % len(keys)]
-            lane = lane_of.get(k, 0)
-            key = (round(float(t), 3), lane)
-            if key in seen:
-                continue
-            seen.add(key)
-            if chart.find_at(t, lane, 0.5) is not None:
-                continue
-            new_notes.append(Note(t, k, lane, clip_id=owner.id if owner else ""))
-        self.doc.add_notes("区间填充", new_notes)
-        self.on_notes_changed()
-        self.statusBar().showMessage(i18n.trf("已填充 {n} 个音符", n=len(chart) - base), 5000)
+        count = notes.fill(self.doc, times, dlg.type_keys(), clip)
+        self.statusBar().showMessage(i18n.trf("已填充 {n} 个音符", n=count), 5000)
 
     # ============================================================ 鼠标模式
     TOOLS = ("select", "draw", "range")
@@ -1792,12 +1404,7 @@ class MainWindow(QMainWindow):
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         t, bpm = dlg.values()
-        before = self.doc.snapshot(include_clips=True)
-        segs = list(clip.timemap.segments)
-        src = clip.timeline_to_source(t)
-        segs[idx] = BpmSegment(src if idx > 0 else segs[0].time_ms, bpm)
-        clip.timemap.set_segments(segs, clip.timemap.offset_ms)
-        self.doc.commit_external("修改 BPM 段", before)
+        tempo.update(self.doc, clip, idx, clip.timeline_to_source(t), bpm)
         self.on_chart_changed()
         self.panel_chart.refresh()
 
@@ -1815,13 +1422,7 @@ class MainWindow(QMainWindow):
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         t, b = dlg.values()
-        before = self.doc.snapshot(include_clips=True)
-        src = clip.timeline_to_source(t)
-        segs = [s for s in list(clip.timemap.segments)
-                if abs(s.time_ms - src) > 1e-6]
-        segs.append(BpmSegment(src, b))
-        clip.timemap.set_segments(segs, clip.timemap.offset_ms)
-        self.doc.commit_external("添加 BPM 段", before)
+        tempo.insert(self.doc, clip, clip.timeline_to_source(t), b)
         self.on_chart_changed()
         self.panel_chart.refresh()
 
@@ -1839,12 +1440,7 @@ class MainWindow(QMainWindow):
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         bpm = round(dlg.bpm, 3)
-        before = self.doc.snapshot(include_clips=True)
-        segs = [s for s in list(clip.timemap.segments)
-                if abs(s.time_ms - src) > 1e-6]
-        segs.append(BpmSegment(src, bpm))
-        clip.timemap.set_segments(segs, clip.timemap.offset_ms)
-        self.doc.commit_external("Tap 测速", before)
+        tempo.insert(self.doc, clip, src, bpm, "Tap 测速")
         self.on_chart_changed()
         self.panel_chart.refresh()
         self.statusBar().showMessage(i18n.trf("已在片段内插入 {bpm:g} BPM 段", bpm=bpm), 4000)
@@ -1854,43 +1450,12 @@ class MainWindow(QMainWindow):
         if clip is None:
             self._info("先选片段", "先在音频轨点击选中一段音频。")
             return
-        got = self._media_cache.get(clip.path)
-        if got is None:
-            self._info("没有音频", "这段音频还没有解码，等媒体加载完再试。")
+        try:
+            self.media.analyze_bpm(self.doc.project, clip)
+        except ValueError as exc:
+            self._info("没有音频", str(exc))
             return
-        samples, sr = got
-        s0 = int(clip.src_start_ms / 1000.0 * sr)
-        take = clip.duration_ms or (samples.shape[0] / sr * 1000.0 - clip.src_start_ms)
-        seg = samples[s0: s0 + int(take / 1000.0 * sr)]
-        if seg.size == 0:
-            self._info("没有音频", "这段片段里没有可分析的音频。")
-            return
-        request = object()
-        self._bpm_requests[clip.id] = request
-        source = (clip.path, clip.src_start_ms, clip.duration_ms)
         self.statusBar().showMessage(i18n.tr("正在分析选中片段的 BPM…"))
-
-        def work():
-            bpm, conf = estimate_bpm(seg, sr)
-            off = estimate_offset(seg, bpm, sr) if bpm else 0.0
-            return bpm, conf, off
-
-        def finish(result, failed=False):
-            if self._bpm_requests.get(clip.id) is not request:
-                return
-            self._bpm_requests.pop(clip.id)
-            target = self.doc.project.clip_by_id(clip.id)
-            if not target or (target.path, target.src_start_ms, target.duration_ms) != source:
-                return
-            if failed:
-                self._task_failed(result)
-            else:
-                self._auto_bpm_done(target, result)
-
-        task = Task(work, parent=self._project_tasks)
-        task.done.connect(finish)
-        task.failed.connect(lambda msg: finish(msg, True))
-        task.start()
 
     def _auto_bpm_done(self, clip, res) -> None:
         bpm, conf, off = res
@@ -1909,18 +1474,10 @@ class MainWindow(QMainWindow):
         if r == QMessageBox.No and not clip.contains_time(self.position_ms):
             self._info("位置不在片段内", "先把当前时间放到选中的音频片段里。")
             return
-        before = self.doc.snapshot(include_clips=True)
-        base_src = clip.src_start_ms
         if r == QMessageBox.Yes:
-            src_off = base_src + off
-            clip.timemap.set_segments([BpmSegment(src_off, bpm)], src_off)
+            tempo.unify(self.doc, clip, bpm, clip.src_start_ms + off, "自动 BPM")
         else:
-            src = clip.timeline_to_source(self.position_ms)
-            segs = [s for s in list(clip.timemap.segments)
-                    if abs(s.time_ms - src) > 1e-6]
-            segs.append(BpmSegment(src, bpm))
-            clip.timemap.set_segments(segs, clip.timemap.offset_ms)
-        self.doc.commit_external("自动 BPM", before)
+            tempo.insert(self.doc, clip, clip.timeline_to_source(self.position_ms), bpm, "自动 BPM")
         self.on_chart_changed()
         self.panel_chart.refresh()
 
@@ -1934,15 +1491,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(i18n.tr("新工程"), 3000)
 
     def _cancel_project_tasks(self):
-        self._generation += 1
-        for task in self._project_tasks.findChildren(Task):
-            task.cancel()
-        self._restore_queue.clear()
-        self._restoring = False
-        self._bpm_requests.clear()
-        self._peak_cache.clear()
-        self._spec_cache.clear()
-        self._mix_task = self._spec_task = None
+        self.media.reset()
         self._media_busy = False
         self.unsetCursor()
 
@@ -1952,15 +1501,12 @@ class MainWindow(QMainWindow):
         self._last_autosave = time.time()
         self._ctrl_tool_prev = None
         self.engine.clear()
-        self._peaks = None
         self.spec = None
         self._clip_specs = {}
         self._zoomed_once = False
         self.doc.state.selected_clip_id = ""
         self.spectrum.set_audio(None, 48000)
         self.timeline.set_spectrogram(None)
-        self._media_cache.clear()
-        self._films.clear()
         self.timeline.reset_interaction()
         self.timeline.set_clips([])
         self.refvideo.set_clips([])
@@ -1978,84 +1524,23 @@ class MainWindow(QMainWindow):
         self.panel_export.reset_size_mode()
         self.refresh_all()
         self._sync_view_actions()
-        # 恢复工程里的媒体片段：逐个解码进缓存，最后统一混音
-        from ..model import MediaClip
-
-        restore = [c for c in project.clips if c.path and os.path.isfile(c.path)]
-        if audio_path and os.path.isfile(audio_path) and not any(c.path == audio_path for c in restore):
-            clip = MediaClip(path=audio_path, kind="audio",
-                             name=os.path.basename(audio_path), has_audio=True)
-            project.clips.append(clip)      # 必须进工程数据，否则 _rebuild_media 看不到它
-            project.audio_path = audio_path
-            restore.append(clip)
-        gone = len(project.clips) - len(restore)
+        gone = self.media.restore(project, audio_path, self.settings.ffmpeg)
         if gone:
             self.statusBar().showMessage(
                 i18n.trf("有 {n} 段媒体文件找不到了，已跳过", n=gone), 7000)
-        if restore:
-            grouped = {}
-            for clip in restore:
-                grouped.setdefault(clip.path, []).append(clip)
-            self._restore_queue = list(reversed(grouped.items()))
-            self._restoring = True
-            generation = self._generation
-            QTimer.singleShot(0, lambda: self._restore_next() if generation == self._generation else None)
-        elif len(project.chart) == 0:
+        if not self.media.restoring and len(project.chart) == 0:
             self.statusBar().showMessage(
                 i18n.tr("空工程：先导入音频/视频"), 6000)
         self._refresh_recent()
         # 换工程后当前时间必须回到开头，不能沿用旧工程的 _seek_ms
         self.seek(0.0)
 
-    def _restore_next(self) -> None:
-        """依次把工程里的媒体片段解码回缓存。"""
-        q = getattr(self, "_restore_queue", [])
-        if not q:
-            self._restoring = False
-            self._rebuild_media()
-            self.timeline.zoom_to_fit()
-            if self._films:
-                self.refvideo.setVisible(self.a_ref.isChecked())
-            self.statusBar().showMessage(
-                i18n.trf("工程已就绪：{n} 段媒体 / {sec:.1f}s",
-                         n=len(self.doc.project.clips), sec=self._video_len() / 1000.0), 6000)
-            return
-        path, group = q.pop()
-        ff = self.settings.ffmpeg
-        if not ff or not os.path.isfile(ff):
-            self._restoring = False
-            self.statusBar().showMessage(
-                i18n.tr("找不到 ffmpeg，工程里的媒体没有恢复；请在「设置」里指定 ffmpeg 后重新打开"), 9000)
-            return
-        task = Task(self._media_worker, path, any(c.kind == "video" for c in group), ff,
-                    any(c.kind == "audio" and c.has_audio for c in group),
-                    parent=self._project_tasks, cancellable=True)
-        task.done.connect(lambda res: self._restore_done(path, res))
-        task.failed.connect(self._restore_failed)
-        task.start()
-
-    def _restore_failed(self, message):
-        logging.warning("媒体恢复失败：%s", message)
-        self._restore_next()
-
-    def _restore_done(self, path, res) -> None:
-        samples, sr, info, film = res
-        if samples is not None:
-            self._media_cache[path] = (samples, sr)
-        if film is not None:
-            self._films[path] = film
-        for clip in self.doc.project.clips:
-            if clip.path != path or clip.duration_ms > 0:
-                continue
-            if clip.kind == "audio" and samples is not None:
-                duration = len(samples) * 1000.0 / sr
-            elif film is not None and film.count:
-                duration = info.duration_ms or float(film.times[-1]) + film.step_ms
-            else:
-                continue
-            clip.duration_ms = max(0.0, duration - clip.src_start_ms)
-        self.doc.project.invalidate_clips()
-        self._restore_next()
+    def _media_restored(self):
+        self._rebuild_media()
+        self.timeline.zoom_to_fit()
+        self.statusBar().showMessage(
+            i18n.trf("工程已就绪：{n} 段媒体 / {sec:.1f}s",
+                     n=len(self.doc.project.clips), sec=self._video_len() / 1000.0), 6000)
 
     def open_project(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -2072,21 +1557,13 @@ class MainWindow(QMainWindow):
                 self._apply_config_defaults(p)
                 self.set_project(p, audio_path=path)
             else:
-                self._autosaves.flush()
-                proj = Project.load(path)
-                recovered = False
-                if self._canonical_project_path(path) == os.path.abspath(path):
-                    self._cleanup_autosaves(path)
-                auto = self._autosave_path(path)
-                if (self._canonical_project_path(path) == os.path.abspath(path)
-                        and os.path.isfile(auto) and os.path.getmtime(auto) > os.path.getmtime(path)):
-                    if not self.silent and QMessageBox.question(
-                            self, "发现自动保存",
-                            f"这个工程有一份更新的自动保存：\n{os.path.basename(auto)}\n\n恢复它吗？"
-                            "（选「否」就打开原工程）") == QMessageBox.Yes:
-                        proj = Project.load(auto)
-                        proj.path = os.path.abspath(path)
-                        recovered = True
+                def ask_recover(auto):
+                    return not self.silent and QMessageBox.question(
+                        self, "发现自动保存",
+                        f"这个工程有一份更新的自动保存：\n{os.path.basename(auto)}\n\n恢复它吗？"
+                        "（选「否」就打开原工程）") == QMessageBox.Yes
+
+                proj, recovered = self._store.load(path, ask_recover)
                 self.set_project(proj)
                 if recovered:
                     self.doc.touch("恢复自动保存")
@@ -2105,9 +1582,7 @@ class MainWindow(QMainWindow):
     def _save_to(self, path: str) -> bool:
         self.panel_effect.finish_edit()
         try:
-            self._autosaves.flush()
-            self.doc.project.save(path)
-            self._remove_autosaves(self.doc.project.path)
+            self._store.save(self.doc.project, path)
             self.doc.mark_clean()
             self.settings.add_recent(self.doc.project.path)
             self.settings.save()
@@ -2167,86 +1642,11 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             i18n.trf("样式包已保存：{name}", name=os.path.basename(out)), 4000)
 
-    @staticmethod
-    def _canonical_project_path(path: str) -> str:
-        """剥离所有自动保存后缀，返回原始工程路径，防止文件名套娃。"""
-        p = os.path.abspath(path)
-        suffix = ".autosave" + PROJECT_EXT
-        while p.lower().endswith(PROJECT_EXT + suffix):
-            p = p[: -len(suffix)]
-        return p
-
-    @staticmethod
-    def _autosave_path(path: str) -> str:
-        # 先还原到原始路径再加后缀，避免反复追加产生套娃文件名
-        canonical = MainWindow._canonical_project_path(path)
-        return canonical + ".autosave" + PROJECT_EXT
-
-    @classmethod
-    def _cleanup_autosaves(cls, path: str) -> None:
-        """Keep one autosave, promoting the newest legacy nested file first."""
-        path = cls._canonical_project_path(path)
-        base = os.path.basename(path)
-        keep = base + ".autosave" + PROJECT_EXT
-        d = os.path.dirname(path)
-        try:
-            names = os.listdir(d)
-        except OSError:
-            return
-        canonical = os.path.join(d, keep)
-        pattern = re.compile(re.escape(base) + r"(?:\.autosave\.rbarproj)+")
-        candidates: list[str] = []
-        for name in names:
-            if not pattern.fullmatch(name):
-                continue
-            full = os.path.join(d, name)
-            if os.path.isfile(full) and not os.path.islink(full):
-                candidates.append(full)
-        if not candidates:
-            return
-        try:
-            best = max(candidates, key=os.path.getmtime)
-        except OSError:
-            return
-        if os.path.abspath(best) != os.path.abspath(canonical):
-            try:
-                os.replace(best, canonical)
-            except OSError:
-                return
-        for full in candidates:
-            if os.path.abspath(full) == os.path.abspath(canonical):
-                continue
-            try:
-                os.remove(full)
-            except OSError:
-                pass
-
-    def _remove_autosaves(self, path: str) -> None:
-        if self._canonical_project_path(path) != os.path.abspath(path):
-            return  # Never delete the file explicitly chosen by Save As.
-        self._cleanup_autosaves(path)
-        try:
-            auto = self._autosave_path(os.path.abspath(path))
-            if os.path.isfile(auto):
-                os.remove(auto)
-        except OSError:
-            pass
-
     def _autosave(self) -> None:
         if not self.doc.dirty:
             return
-        project = self.doc.project
         try:
-            if project.path:
-                path = self._autosave_path(project.path)
-                if self._canonical_project_path(project.path) != os.path.abspath(project.path):
-                    # A manually opened backup must not overwrite itself on the next timer tick.
-                    path = project.path + ".autosave" + PROJECT_EXT
-            else:
-                folder = os.path.join(os.path.expanduser("~"), ".rbar")
-                os.makedirs(folder, exist_ok=True)
-                path = os.path.join(folder, "autosave" + PROJECT_EXT)
-            self._autosaves.submit(path, project._to_save_dict(path))
+            self._store.autosave(self.doc.project)
         except Exception as exc:
             logging.exception("自动保存失败")
             self.statusBar().showMessage(f"自动保存失败：{exc}", 10000)
@@ -2265,7 +1665,7 @@ class MainWindow(QMainWindow):
 
     # ================================================================ 导出
     def export_dialog(self) -> None:
-        if self._export_task is not None or self._restoring:
+        if self._export_task is not None or self.media.restoring:
             return
         ex = self.doc.project.export
         if not ex.output:
@@ -2325,18 +1725,9 @@ class MainWindow(QMainWindow):
         dlg.setWindowModality(Qt.WindowModal)
         dlg.setMinimumDuration(0)
         dlg.setAutoClose(False)
-        self._export_cancel.clear()
-        dlg.canceled.connect(self._export_cancel.set)
-
         started = time.perf_counter()
-
-        def progress(done: int, total: int, eta: float) -> None:
-            task.progress.emit(done, total, eta)
-
-        snapshot = copy.deepcopy(self.doc.project)
-        task = Task(export_video, snapshot, ex.output, ffmpeg=self.settings.ffmpeg,
-                    progress=progress, is_cancelled=self._export_cancel.is_set,
-                    audio_duration_ms=self.engine.duration_ms, parent=self)
+        task = ExportJob(self.doc.project, self.settings.ffmpeg, self.engine.duration_ms, self)
+        dlg.canceled.connect(task.request_stop)
         self._export_task = task
 
         def on_progress(done: int, total: int, eta: float) -> None:
@@ -2367,7 +1758,7 @@ class MainWindow(QMainWindow):
                     i18n.trf("已导出 {frames} 帧，用时 {dur:.1f}s\n{path}{size}\n\n"
                              "导入剪辑软件后，把它放在原视频上层即可（透明通道已带）。",
                              frames=res.frames, dur=dur, path=res.path, size=size))
-            if snapshot.export.open_after and not self.silent:
+            if task.open_after and not self.silent:
                 self._open_folder(os.path.dirname(os.path.abspath(res.path)))
 
         def on_failed(msg: str) -> None:
@@ -2763,26 +2154,10 @@ class MainWindow(QMainWindow):
         super().keyPressEvent(ev)
 
     def nudge_selection(self, delta_ms: float) -> None:
-        if not self.doc.selection:
-            return
-
-        def apply():
-            for n in self.doc.selection:
-                n.t = max(0.0, n.t + delta_ms)
-
-        self.doc.change_notes("微调位置", apply)
+        notes.nudge(self.doc, delta_ms)
 
     def nudge_selection_row(self, d: int) -> None:
-        rows = self.doc.project.theme.active_rows()
-        if not rows or not self.doc.selection:
-            return
-
-        def apply():
-            for n in self.doc.selection:
-                n.lane = max(0, min(len(rows) - 1, n.lane + d))
-                n.type = rows[n.lane]
-
-        self.doc.change_notes("换行", apply)
+        notes.nudge_row(self.doc, d)
 
     def dragEnterEvent(self, ev) -> None:  # noqa: N802
         if ev.mimeData().hasUrls():
@@ -2813,7 +2188,6 @@ class MainWindow(QMainWindow):
         self._closed = True
         self._timer.stop()
         self._cancel_project_tasks()
-        self._export_cancel.set()
         self.refvideo.set_clips([])
         for task in self.findChildren(Task):
             task.cancel()
@@ -2821,7 +2195,7 @@ class MainWindow(QMainWindow):
             self._export_task.wait(5)
             self._export_task = None
             QApplication.restoreOverrideCursor()
-        self._autosaves.close()
+        self._store.close()
         try:
             self.engine.shutdown()
         except Exception:
