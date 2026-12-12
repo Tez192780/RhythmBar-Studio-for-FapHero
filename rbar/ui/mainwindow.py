@@ -1062,23 +1062,40 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _media_worker(path: str, is_video: bool, ffmpeg: str, has_audio: bool):
+        """音频解码与胶片条抽帧并行执行，大幅缩短导入等待时间。"""
+        import concurrent.futures
         from ..video import extract_filmstrip, probe_video
 
         samples = None
         sr = 48000
         pk = None
-        if has_audio:
-            samples, sr = decode_audio(path, ffmpeg=ffmpeg)
-            if samples.size == 0:
-                samples = None
-        if samples is not None:
-            pk = peaks(samples, PEAK_BUCKETS)
         film = None
-        if is_video:
+
+        def _audio():
+            nonlocal samples, sr, pk
+            if not has_audio:
+                return
+            s, r = decode_audio(path, ffmpeg=ffmpeg)
+            if s.size == 0:
+                return
+            samples, sr = s, r
+            pk = peaks(samples, PEAK_BUCKETS)
+
+        def _video():
+            nonlocal film
+            if not is_video:
+                return
             info = probe_video(path, find_ffprobe(ffmpeg))
             film = extract_filmstrip(path, info, ffmpeg,
                                      target_fps=FILMSTRIP_FPS, thumb_h=72,
                                      max_frames=FILMSTRIP_MAX_FRAMES)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+            fa = ex.submit(_audio)
+            fv = ex.submit(_video)
+            fa.result()   # 等待并传播异常
+            fv.result()
+
         return samples, sr, pk, film
 
     def _media_failed(self, msg: str) -> None:
@@ -2057,22 +2074,52 @@ class MainWindow(QMainWindow):
         if not self.doc.dirty:
             return
         p = self.doc.project.path
-        # 若当前路径本身是自动保存文件（例如用户手动打开了它），
-        # 先还原到原始工程路径再计算自动保存路径，防止文件名套娃。
         if p:
             p = self._canonical_project_path(p)
         try:
             if p:
                 auto = self._autosave_path(p)
-                self.doc.project.save(auto, update_path=False)
-                self._cleanup_autosaves(p)
+                # 主线程做 dict 构造（保证数据一致性），json.dumps + 写盘在后台线程
+                save_dict = self.doc.project._to_save_dict(auto)
+
+                def _write(path=auto, d=save_dict, canon=p):
+                    import json as _json, os as _os
+                    tmp = path + ".tmp"
+                    try:
+                        with open(tmp, "w", encoding="utf-8") as f:
+                            _json.dump(d, f, ensure_ascii=False, indent=2)
+                        _os.replace(tmp, path)
+                        MainWindow._cleanup_autosaves(canon)
+                    except Exception:
+                        try:
+                            if _os.path.isfile(tmp):
+                                _os.remove(tmp)
+                        except Exception:
+                            pass
+
+                import threading
+                threading.Thread(target=_write, daemon=True).start()
             else:
                 d = os.path.join(os.path.expanduser("~"), ".rbar")
                 os.makedirs(d, exist_ok=True)
                 self.doc.project.path = ""
-                tmp = Project()
-                tmp.load_dict(self.doc.project.to_dict())
-                tmp.save(os.path.join(d, "autosave" + PROJECT_EXT))
+                tmp_proj = Project()
+                tmp_proj.load_dict(self.doc.project.to_dict())
+                save_path = os.path.join(d, "autosave" + PROJECT_EXT)
+                save_dict = tmp_proj._to_save_dict(save_path)
+
+                def _write_unnamed(path=save_path, d=save_dict):
+                    import json as _json, os as _os
+                    _tmp = path + ".tmp"
+                    try:
+                        with open(_tmp, "w", encoding="utf-8") as f:
+                            _json.dump(d, f, ensure_ascii=False, indent=2)
+                        _os.replace(_tmp, path)
+                    except Exception:
+                        pass
+
+                import threading
+                threading.Thread(target=_write_unnamed, daemon=True).start()
         except Exception:
             pass
 
@@ -2463,7 +2510,11 @@ class MainWindow(QMainWindow):
         mods = ev.modifiers()
         st = self.doc.state
         if k == Qt.Key_Space:
-            self.toggle_play()
+            # 只在焦点不在输入控件上时响应空格，避免在输入框里误触发播放
+            fw = QApplication.focusWidget()
+            if not isinstance(fw, (QLineEdit, QAbstractSpinBox, QComboBox,
+                                   QTextEdit, QPlainTextEdit)):
+                self.toggle_play()
             return
         if k == Qt.Key_F and not mods:
             self.tap_note()

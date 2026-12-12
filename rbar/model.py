@@ -565,6 +565,24 @@ class Project:
         except ValueError:
             return path
 
+    def _to_save_dict(self, path: str) -> dict:
+        """把工程序列化为可直接 json.dump 的 dict（不写文件）。
+        在主线程调用保证数据一致性；json.dumps + 写盘可在后台线程执行。
+        """
+        d = self.to_dict()
+        base = os.path.dirname(os.path.abspath(path))
+        d["audio_path"] = self._rel(self.audio_path, base)
+        d["video_path"] = self._rel(self.video_path, base)
+        for cd, raw in zip(d["clips"], self.clips):
+            cd["path"] = self._rel(raw.path, base)
+        if "export" in d and isinstance(d["export"], dict):
+            d["export"].pop("output", None)
+        return d
+
+    def _to_json_str(self, path: str) -> str:
+        """把工程序列化为 JSON 字符串（不写文件）；供后台线程写盘用。"""
+        return json.dumps(self._to_save_dict(path), ensure_ascii=False, indent=2)
+
     def save(self, path: str, *, update_path: bool = True) -> None:
         path = os.path.abspath(path)
         if not path.lower().endswith(PROJECT_EXT):

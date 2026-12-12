@@ -260,8 +260,23 @@ class NoteTypePanel(QWidget):
         p.setRenderHint(QPainter.Antialiasing, True)
         drawn = False
         if image:
-            src = QPixmap(image)
-            if not src.isNull():
+            src = None
+            if image.startswith("data:"):
+                # data URI（base64 嵌入的皮肤）：解码后加载
+                try:
+                    import base64
+                    _header, b64 = image.split(",", 1)
+                    raw = base64.b64decode(b64)
+                    src = QPixmap()
+                    if not src.loadFromData(raw):
+                        src = None
+                except Exception:
+                    src = None
+            else:
+                src = QPixmap(image)
+                if src.isNull():
+                    src = None
+            if src is not None:
                 p.drawPixmap(1, 1, src.scaled(14, 14, Qt.KeepAspectRatio,
                                               Qt.SmoothTransformation))
                 drawn = True
