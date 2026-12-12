@@ -132,6 +132,21 @@ class ColorButton(QPushButton):
             self.setColor(c.name())
             self.colorChanged.emit(self._color)
 
+def _skin_label(image: str) -> str:
+    """把皮肤路径或 data URI 转成适合显示在标签里的短文字。"""
+    if not image:
+        return tr("未设置")
+    if image.startswith("data:"):
+        # 只显示 MIME 类型和大小，不把几千字符的 base64 倾泻到 UI 里
+        try:
+            mime = image.split(";")[0].split(":")[1]   # e.g. image/png
+            kb = len(image) * 3 // 4 // 1024           # base64 → 原始大小估算
+            return f"[{mime}  ~{kb} KB]"
+        except Exception:
+            return "[嵌入图像]"
+    return os.path.basename(image)
+
+
 def _scroll(inner: QWidget) -> QScrollArea:
     sa = QScrollArea()
     sa.setWidgetResizable(True)
@@ -307,7 +322,7 @@ class NoteTypePanel(QWidget):
         self.sl_glow.setValue(st.glow)
         i = self.cb_feedback.findData(str(getattr(st, "feedback", "auto") or "auto"))
         self.cb_feedback.setCurrentIndex(max(0, i))
-        self.lbl_img.setText(os.path.basename(st.image) if st.image else tr("未设置"))
+        self.lbl_img.setText(_skin_label(st.image))
         self._loading = False
 
     def _on_row(self, row: int) -> None:
@@ -1330,7 +1345,7 @@ class StylePanel(QWidget):
         self._sync_top_split()
         i = self.cb_judge_shape.findData(js.shape)
         self.cb_judge_shape.setCurrentIndex(max(0, i))
-        self.lbl_judge_img.setText(os.path.basename(js.image) if js.image else tr("未设置"))
+        self.lbl_judge_img.setText(_skin_label(js.image))
         self.btn_idle.setColor(js.idle_color)
         self.sl_idle_scale.setValue(js.idle_scale)
         self.sl_glow_r.setValue(getattr(js, "glow_radius", 1.85))
