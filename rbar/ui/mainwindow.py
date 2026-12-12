@@ -35,19 +35,18 @@ from PySide6.QtWidgets import (
 
 from .. import APP_NAME, __version__
 from .. import i18n
-from .. import shortcuts
+from .. import shortcuts, stylepack
 from ..audio import DEFAULT_SR, AudioEngine, FFMPEG_NAME
 from ..core import clips, notes, tempo
 from ..doc import Doc
 from ..exporter import (check_output_writable, compute_range, estimate_size_mb,
                         export_still)
-from ..model import PROJECT_EXT, FORMATS, ExportSettings, Note, Project
+from ..model import PROJECT_EXT, FORMATS, Note, Project
 from ..settings import AppSettings
 from ..services.export import ExportJob
 from ..services.media import MediaSession
 from ..services.projects import ProjectStore
 from ..tasks import Task
-from ..theme import Theme
 from ..updater import PAGE as RELEASES_PAGE, pick_asset
 from .dialogs import BpmSegmentDialog, FillRangeDialog, TapTempoDialog
 from .panels import (ChartPanel, EffectPanel, ExportPanel, HistoryPanel,
@@ -59,21 +58,11 @@ from .timeline import TimelineWidget, fmt_time
 AUDIO_EXT = (".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".aiff", ".aif")
 VIDEO_EXT = (".mp4", ".mov", ".mkv", ".avi", ".webm", ".flv", ".wmv", ".m4v", ".ts", ".mpg", ".mpeg")
 
-# 写进 rbar_settings.json 的导出偏好；输出路径、时间范围属于具体工程，不存。
-CONFIG_EXPORT_KEYS = (
-    "fmt", "fps", "width", "height", "supersample", "quality",
-    "padding_ms", "background", "bg_color", "bar_valign", "open_after",
-)
-
 
 class MainWindow(QMainWindow):
     def __init__(self, settings: AppSettings | None = None, project: Project | None = None):
         super().__init__()
         self.settings = settings or AppSettings()
-        initial_project = project is None
-        if initial_project:
-            project = Project()
-            self._apply_config_defaults(project)
         self.doc = Doc(project)
         self.engine = AudioEngine(self)
         self._clipboard: list[dict] = []
@@ -97,11 +86,6 @@ class MainWindow(QMainWindow):
         self._last_autosave = time.time()
         self._fps_t = time.perf_counter()
         self._last_status = 0.0
-        self._ui_ready = False
-        self._cfg_timer = QTimer(self)
-        self._cfg_timer.setSingleShot(True)
-        self._cfg_timer.setInterval(500)
-        self._cfg_timer.timeout.connect(self.settings.save)
         self.silent = False          # True = 不弹模态框（自动测试用）
 
         self.setWindowTitle(f"{APP_NAME} {__version__}")
@@ -124,13 +108,9 @@ class MainWindow(QMainWindow):
         self.refresh_all()
         i18n.translate_tree(self)          # 按当前语言刷新整套界面
         self.statusBar().showMessage(i18n.tr("就绪：拖入音频 → 打点 → 导出透明视频"), 8000)
-        self._ui_ready = True
-        if initial_project:
-            # 首次打开时把默认外观/导出写进当前目录的配置文件
-            self._capture_project_defaults()
-            self.settings.save()
-        # 启动后延迟自动查一次更新（设置里可关；失败静默）
-        QTimer.singleShot(2500, lambda: self.check_updates(auto=True))
+        # 隔离测试不自动访问网络，也不改变用户的更新偏好。
+        if not os.environ.get("RBAR_CONFIG_DIR"):
+            QTimer.singleShot(2500, lambda: self.check_updates(auto=True))
         if self.doc.project.path:
             self.setWindowTitle(f"{APP_NAME} — {os.path.basename(self.doc.project.path)}")
 
@@ -453,15 +433,13 @@ class MainWindow(QMainWindow):
         self.panel_types.changed.connect(self.on_visual_changed)
         self.panel_types.orderChanged.connect(self.on_structure_changed)
         self.panel_chart.changed.connect(self.on_chart_changed)
-        self.panel_chart.renderChanged.connect(self._capture_export_defaults)
         self.panel_chart.seekRequested.connect(self.seek)
         self.panel_chart.tapRequested.connect(self.tap_tempo_dialog)
         self.panel_chart.autoBpmRequested.connect(self.auto_bpm)
         self.panel_chart.clipSplitRequested.connect(self.split_selected_clip)
         self.panel_style.changed.connect(self.on_visual_changed)
-        self.panel_style.saveAsDefaultRequested.connect(self._save_theme_as_default)
+        self.panel_style.saveStyleRequested.connect(self.export_note_style_pack)
         self.panel_stats.changed.connect(self.on_visual_changed)
-        self.panel_stats.renderChanged.connect(self._capture_export_defaults)
         self.panel_style.seekRequested.connect(self.seek)
         self.panel_export.changed.connect(self._on_export_changed)
         self.panel_export.exportRequested.connect(self.export_dialog)
@@ -560,59 +538,7 @@ class MainWindow(QMainWindow):
         self._rebuild_media()
         self.panel_chart.refresh()
 
-    def _apply_config_defaults(self, project: Project) -> None:
-        """把 rbar_settings.json 里的外观/导出偏好用到新工程上。"""
-        if isinstance(self.settings.theme, dict):
-            try:
-                project.theme = Theme.from_dict(self.settings.theme)
-            except Exception as exc:
-                logging.warning("默认外观无效：%s", exc)
-        if isinstance(self.settings.export, dict):
-            try:
-                ex = ExportSettings.from_dict(self.settings.export)
-                # 输出路径和时间范围是具体工程的，不拿来当默认值
-                ex.output = ""
-                ex.range_mode = "song"
-                ex.t_start = 0.0
-                ex.t_end = 0.0
-                project.export = ex
-            except Exception as exc:
-                logging.warning("默认导出配置无效：%s", exc)
-
-    def _schedule_config_save(self) -> None:
-        timer = getattr(self, "_cfg_timer", None)
-        if timer is not None:
-            timer.start()
-
-    def _capture_theme_defaults(self) -> None:
-        if not getattr(self, "_ui_ready", False):
-            return
-        self.settings.theme = self.doc.project.theme.to_dict()
-        self._schedule_config_save()
-
-    def _save_theme_as_default(self) -> None:
-        """用户主动点击"存为新工程默认外观"时调用；写入配置文件并提示。"""
-        self._capture_theme_defaults()
-        if self.settings.save():
-            self.statusBar().showMessage(i18n.tr("当前外观已存为新工程默认值"), 3000)
-
-    def _capture_export_defaults(self) -> None:
-        if not getattr(self, "_ui_ready", False):
-            return
-        d = self.doc.project.export.to_dict()
-        self.settings.export = {k: d[k] for k in CONFIG_EXPORT_KEYS if k in d}
-        self._schedule_config_save()
-
-    def _capture_project_defaults(self) -> None:
-        if not getattr(self, "_ui_ready", False):
-            return
-        self.settings.theme = self.doc.project.theme.to_dict()
-        d = self.doc.project.export.to_dict()
-        self.settings.export = {k: d[k] for k in CONFIG_EXPORT_KEYS if k in d}
-        self._schedule_config_save()
-
     def _on_export_changed(self) -> None:
-        self._capture_export_defaults()
         self.doc.touch("导出设置", "export")
 
     # ============================================================== 状态刷新
@@ -693,8 +619,6 @@ class MainWindow(QMainWindow):
         self._update_counts()
 
     def on_visual_changed(self) -> None:
-        # 外观改动只刷新显示，不再自动覆盖"新工程默认外观"设置；
-        # 用户须在"外观"面板点"存为默认外观"才会更新配置文件。
         self.timeline.update()
         self.preview.update()
 
@@ -746,6 +670,7 @@ class MainWindow(QMainWindow):
         self.cb_rate.blockSignals(True)
         self.cb_rate.setCurrentIndex(max(0, i))
         self.cb_rate.blockSignals(False)
+        self.a_safe.setChecked(self.settings.show_safe)
         self.preview.set_safe_area(self.settings.show_safe)
         self._update_playhead(self.position_ms, force=True)
 
@@ -865,7 +790,7 @@ class MainWindow(QMainWindow):
         was = self.engine.playing or self._virtual_active
         pos = self.position_ms
         self.settings.rate = r
-        self.settings.save()
+        self.panel_settings.refresh()
         self.engine.set_rate(r)
         self.seek(pos)
         if was:
@@ -880,7 +805,7 @@ class MainWindow(QMainWindow):
 
     def _toggle_safe(self, on: bool) -> None:
         self.settings.show_safe = bool(on)
-        self.settings.save()
+        self.panel_settings.refresh()
         self.preview.set_safe_area(bool(on))
 
     def _toggle_ref(self, on: bool) -> None:
@@ -1034,7 +959,6 @@ class MainWindow(QMainWindow):
         if mode == "replace":
             self.seek(0.0)
         self.settings.remember_dir(path)
-        self.settings.save()
         self.refvideo.setVisible(self.a_ref.isChecked() and bool(self.media.films))
         mode_txt = {"replace": "替换并载入", "append": "追加到末尾", "insert": "插入到当前时间"}[mode]
         kind_txt = ("视频+分离音频" if is_video and samples is not None
@@ -1499,9 +1423,7 @@ class MainWindow(QMainWindow):
     def new_project(self) -> None:
         if not self._confirm_discard():
             return
-        p = Project()
-        self._apply_config_defaults(p)
-        self.set_project(p)
+        self.set_project(Project())
         self.statusBar().showMessage(i18n.tr("新工程"), 3000)
 
     def _cancel_project_tasks(self):
@@ -1572,9 +1494,7 @@ class MainWindow(QMainWindow):
             return
         try:
             if path.lower().endswith(AUDIO_EXT):
-                p = Project()
-                self._apply_config_defaults(p)
-                self.set_project(p, audio_path=path)
+                self.set_project(Project(), audio_path=path)
             else:
                 def ask_recover(auto):
                     return not self.silent and QMessageBox.question(
@@ -1587,7 +1507,7 @@ class MainWindow(QMainWindow):
                 if recovered:
                     self.doc.touch("恢复自动保存")
                 self.settings.add_recent(path)
-                self.settings.save()
+                self.settings.remember_dir(path)
                 self._refresh_recent()
                 self.statusBar().showMessage(i18n.trf("已打开 {name}", name=os.path.basename(path)), 5000)
         except Exception as e:  # noqa: BLE001
@@ -1604,14 +1524,33 @@ class MainWindow(QMainWindow):
             self._store.save(self.doc.project, path)
             self.doc.mark_clean()
             self.settings.add_recent(self.doc.project.path)
-            self.settings.save()
+            self.settings.remember_dir(self.doc.project.path)
             self._refresh_recent()
             self.statusBar().showMessage(i18n.tr("已保存"), 3000)
-            return True
         except Exception as e:  # noqa: BLE001
             logging.error("保存失败 %s：%s", path, e)
             QMessageBox.critical(self, i18n.tr("保存失败"), str(e))
             return False
+
+        # 工程已落盘。可选的样式包取消或失败均不能改变工程保存结果。
+        if not self.silent:
+            self._offer_note_style_pack(self.doc.project.path)
+        return True
+
+    def _offer_note_style_pack(self, project_path: str) -> None:
+        path = os.path.splitext(project_path)[0] + stylepack.STYLE_EXT
+        answer = QMessageBox.question(
+            self, i18n.tr("保存音符与判定样式包"),
+            i18n.trf("工程已保存。是否在同一文件夹保存音符种类和判定点设置？\n{name}",
+                     name=os.path.basename(path)),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer != QMessageBox.Yes:
+            return
+        if os.path.lexists(path) and QMessageBox.question(
+                self, i18n.tr("覆盖样式包"), i18n.trf("样式包已存在，是否覆盖？\n{path}", path=path),
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        self._write_style_pack(path, notes_only=True)
 
     def save_project_as(self) -> bool:
         path, _ = QFileDialog.getSaveFileName(
@@ -1624,14 +1563,13 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ 样式包
     def import_style_pack(self) -> None:
         """导入 .rbarstyle：只替换外观 + 条带参数，谱面和媒体不动。"""
-        from .. import stylepack
         path, _ = QFileDialog.getOpenFileName(
             self, i18n.tr("导入样式包"), self.settings.last_dir,
             f"节奏条样式包 (*{stylepack.STYLE_EXT});;所有文件 (*)")
         if not path:
             return
         try:
-            theme, render, name = stylepack.load_pack(path)
+            theme, render, name = stylepack.load_pack(path, target=self.doc.project)
         except Exception as e:  # noqa: BLE001
             logging.error("导入失败 %s：%s", path, e)
             QMessageBox.critical(self, i18n.tr("导入失败"), str(e))
@@ -1645,17 +1583,23 @@ class MainWindow(QMainWindow):
             i18n.trf("已应用样式包：{name}", name=name), 4000)
 
     def export_style_pack(self) -> None:
-        """把当前外观 + 条带参数存成 .rbarstyle。"""
-        from .. import stylepack
-        default = os.path.join(self.settings.last_dir,
-                               i18n.tr("我的样式") + stylepack.STYLE_EXT)
-        path, _ = QFileDialog.getSaveFileName(
-            self, i18n.tr("导出样式包"), default,
-            f"节奏条样式包 (*{stylepack.STYLE_EXT})")
-        if not path:
-            return
+        self._choose_style_pack(notes_only=False)
+
+    def export_note_style_pack(self) -> None:
+        self._choose_style_pack(notes_only=True)
+
+    def _choose_style_pack(self, *, notes_only: bool) -> None:
+        default = os.path.join(self.settings.last_dir, i18n.tr("我的样式") + stylepack.STYLE_EXT)
+        title = i18n.tr("保存音符与判定样式包") if notes_only else i18n.tr("导出样式包")
+        path, _ = QFileDialog.getSaveFileName(self, title, default,
+                                              f"节奏条样式包 (*{stylepack.STYLE_EXT});;所有文件 (*)")
+        if path:
+            self._write_style_pack(path, notes_only=notes_only)
+
+    def _write_style_pack(self, path: str, *, notes_only: bool) -> None:
         try:
-            out = stylepack.save_pack(self.doc.project.theme, self.doc.project.render, path)
+            out = stylepack.save_pack(self.doc.project.theme, self.doc.project.render, path,
+                                      notes_only=notes_only)
         except Exception as e:  # noqa: BLE001
             logging.error("导出失败 %s：%s", path, e)
             QMessageBox.critical(self, i18n.tr("导出失败"), str(e))
@@ -2009,8 +1953,8 @@ class MainWindow(QMainWindow):
             "【撤销历史】\n"
             "  右侧「历史」页列出撤销栈里的每一步，点任意一行就能跳过去（前后都行）。\n\n"
             "【样式包 .rbarstyle】\n"
-            "  文件菜单里可以导出/导入样式包：只有外观与条带参数，套到任何工程上，\n"
-            "  皮肤图也一起打包，方便分享。\n\n"
+            "  手动保存工程后可在同一目录保存音符种类与判定点设置，外观页也能单独保存。\n"
+            "  文件菜单可导入样式包，或导出包含条带参数的完整样式包。\n\n"
             "【快捷键】\n" + "\n".join(
                 f"  {self._sc[cid]}  {i18n.tr(label)}" for cid, label, _ in shortcuts.ALL_COMMANDS
                 if self._sc.get(cid)) + "\n  数字 1~9 切换音符类型")
@@ -2224,8 +2168,6 @@ class MainWindow(QMainWindow):
         if not self._confirm_discard():
             ev.ignore()
             return
-        self.settings.geometry = self.saveGeometry()
-        self._cfg_timer.stop()
         self.settings.save()
         self.shutdown()
         ev.accept()

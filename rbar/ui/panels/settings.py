@@ -64,6 +64,9 @@ class SettingsPanel(QWidget):
             "启动约 2.5 秒后查一次 GitHub Release；成功后 6 小时内不重复，失败会稍后重试")
         self.chk_updates.toggled.connect(self._apply)
         f.addRow("", self.chk_updates)
+        hint = QLabel("音量、试听速度和安全框仅本次有效，重启后恢复默认值。")
+        hint.setWordWrap(True)
+        f.addRow(hint)
         root.addWidget(box)
 
         box2 = QGroupBox("快捷键（部分）")
@@ -120,6 +123,7 @@ class SettingsPanel(QWidget):
         if self._loading:
             return
         s = self.settings
+        previous = (s.ffmpeg, s.latency_ms, s.tap_min_ms, s.check_updates)
         s.ffmpeg = self.ed_ffmpeg.text().strip()
         s.latency_ms = self.sl_latency.value()
         s.volume = self.sl_volume.value()
@@ -127,5 +131,6 @@ class SettingsPanel(QWidget):
         s.tap_min_ms = self.sp_tap.value()
         s.show_safe = self.chk_safe.isChecked()
         s.check_updates = self.chk_updates.isChecked()
-        s.save()
+        if previous != (s.ffmpeg, s.latency_ms, s.tap_min_ms, s.check_updates):
+            s.save()
         self.changed.emit()

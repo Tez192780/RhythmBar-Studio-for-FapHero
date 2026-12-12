@@ -21,7 +21,7 @@ from ..widgets import FloatSlider, ColorButton, _skin_label, _scroll, _row
 class StylePanel(QWidget):
     changed = Signal()
     seekRequested = Signal(float)
-    saveAsDefaultRequested = Signal()   # 用户明确要求"存为新工程默认外观"
+    saveStyleRequested = Signal()
 
     def __init__(self, doc: Doc, parent=None):
         super().__init__(parent)
@@ -456,12 +456,11 @@ class StylePanel(QWidget):
         self.chk_fade.toggled.connect(self._apply)
         self.sl_fadems.valueChanged.connect(self._apply)
         self.cb_fadescope.currentIndexChanged.connect(self._apply)
-        # "存为默认外观"按钮：只在用户主动点击时才把当前外观写入配置文件
-        btn_save_default = QPushButton("存为新工程默认外观")
-        btn_save_default.setToolTip("把当前外观保存为今后新建工程的初始外观（不影响已有工程）")
-        btn_save_default.clicked.connect(self.saveAsDefaultRequested.emit)
+        btn_save_style = QPushButton("保存音符与判定样式包…")
+        btn_save_style.setToolTip("保存音符种类和判定点设置，稍后从文件菜单导入。")
+        btn_save_style.clicked.connect(self.saveStyleRequested.emit)
         lay.addWidget(_scroll(inner))
-        lay.addWidget(btn_save_default)
+        lay.addWidget(btn_save_style)
         self.refresh()
 
     def refresh(self) -> None:

@@ -296,9 +296,8 @@ class WorkflowTest(unittest.TestCase):
 
     def test_style_does_not_replace_defaults(self):
         from rbar.stylepack import save_pack
-        import copy
         w = self.win
-        original = copy.deepcopy(w.settings.theme)
+        original = Path(w.settings.config_path).read_bytes()
         p = Project()
         p.theme.judge.glow = .92
         p.render.watermark_text = 'imported'
@@ -306,7 +305,7 @@ class WorkflowTest(unittest.TestCase):
         with patch('rbar.ui.mainwindow.QFileDialog.getOpenFileName', return_value=(path, '')):
             w.import_style_pack()
         self.assertEqual(w.panel_stats.ed_wm.text(), 'imported')
-        self.assertEqual(original, w.settings.theme)
+        self.assertEqual(original, Path(w.settings.config_path).read_bytes())
         w.doc.undo()
         self.assertNotEqual(w.panel_stats.ed_wm.text(), 'imported')
 

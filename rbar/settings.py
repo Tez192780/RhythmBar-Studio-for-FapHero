@@ -1,4 +1,4 @@
-"""应用级设置（当前目录的 JSON 配置文件 + QSettings 兜底/兼容）。"""
+"""长期偏好写入 JSON；试听与编辑会话只保留在内存中。"""
 
 from __future__ import annotations
 
@@ -70,15 +70,13 @@ def _as_bool(v, default: bool) -> bool:
 
 class AppSettings:
     def __init__(self):
-        # 先读 QSettings（兼容旧版本/窗口几何），再用当前目录的简单配置文件覆盖。
+        # QSettings 仅用于兼容旧版长期偏好。会话值不从任何存储后端恢复。
         isolated = bool(os.environ.get("RBAR_CONFIG_DIR"))
         self._s = (QSettings(os.path.join(_config_dir(), "settings.ini"), QSettings.IniFormat)
                    if isolated else QSettings(ORG, APP))
         g = self._s.value
         self.ffmpeg: str = str(g("ffmpeg", "") or "") or find_ffmpeg()
         self.latency_ms: float = _as_float(g("latency_ms", 0.0), 0.0)
-        self.volume: float = _as_float(g("volume", 0.85), 0.85)
-        self.rate: float = _as_float(g("rate", 1.0), 1.0)
         self.tap_min_ms: float = _as_float(g("tap_min_ms", 90.0), 90.0)
         self.language: str = str(g("language", "zh") or "zh")
         self.check_updates: bool = _as_bool(g("check_updates", "true"), True)
@@ -95,18 +93,13 @@ class AppSettings:
         self.update_etag: str = str(g("update_etag", "") or "")
         self.update_tag: str = str(g("update_tag", "") or "")
         self.last_update_check: float = self.update_last_success   # 旧字段兼容
-        self.last_dir: str = str(g("last_dir", os.path.expanduser("~")) or "")
-        recent = g("recent", [])
-        if isinstance(recent, str):
-            recent = [recent]
-        self.recent: list[str] = [str(x) for x in (recent or []) if x]
-        self.show_safe: bool = _as_bool(g("show_safe", "true"), True)
-        geo = g("geometry")
-        self.geometry = geo
+        # 会话状态：即使旧配置中存在同名字段，也从默认状态开始。
+        self.volume = 0.85
+        self.rate = 1.0
+        self.show_safe = True
+        self.last_dir = os.path.expanduser("~")
+        self.recent: list[str] = []
 
-        # 外观 / 导出默认值：由 MainWindow 在启动、新建工程、改动外观/导出时写入。
-        self.theme: dict | None = None
-        self.export: dict | None = None
         # 自定义快捷键：{命令 id: 按键字符串}，只存与默认值不同的项。
         self.shortcuts: dict[str, str] = {}
 
@@ -115,10 +108,8 @@ class AppSettings:
         if not isolated:
             self._migrate_legacy_config()
         self._load_file()
-        if isolated:
-            self.check_updates = False
         if not os.path.isfile(self.config_path):
-            self._save_file()          # 首次启动就在当前目录落地一个可读可改的配置
+            self._save_file()
 
     def _migrate_legacy_config(self) -> None:
         """把旧版本放在启动目录里的 rbar_settings.json 迁移到标准配置目录。
@@ -155,10 +146,6 @@ class AppSettings:
             self.ffmpeg = str(d.get("ffmpeg") or "")
         if "latency_ms" in d:
             self.latency_ms = _as_float(d.get("latency_ms"), self.latency_ms)
-        if "volume" in d:
-            self.volume = _as_float(d.get("volume"), self.volume)
-        if "rate" in d:
-            self.rate = _as_float(d.get("rate"), self.rate)
         if "tap_min_ms" in d:
             self.tap_min_ms = _as_float(d.get("tap_min_ms"), self.tap_min_ms)
         if "language" in d:
@@ -189,27 +176,15 @@ class AppSettings:
         if "update_etag" in d or "update_tag" in d:
             self.update_tag = str(d.get("update_tag") or "")
             self.update_etag = str(d.get("update_etag") or "")
-        if "last_dir" in d:
-            self.last_dir = str(d.get("last_dir") or self.last_dir)
-        if "recent" in d:
-            self.recent = [str(x) for x in (d.get("recent") or []) if x][:12]
-        if "show_safe" in d:
-            self.show_safe = _as_bool(d.get("show_safe"), self.show_safe)
-        if isinstance(d.get("theme"), dict):
-            self.theme = d["theme"]
-        if isinstance(d.get("export"), dict):
-            self.export = d["export"]
         if isinstance(d.get("shortcuts"), dict):
             self.shortcuts = {str(k): str(v) for k, v in d["shortcuts"].items()
                               if isinstance(v, str)}
 
     def _save_file(self) -> bool:
         data = {
-            "_comment": "节奏条工作室设置（含外观与导出默认值）；可以直接编辑，重启后生效。",
+            "_comment": "节奏条工作室长期偏好。试听、预览与工程参数不会写入此文件。",
             "ffmpeg": self.ffmpeg,
             "latency_ms": self.latency_ms,
-            "volume": self.volume,
-            "rate": self.rate,
             "tap_min_ms": self.tap_min_ms,
             "language": self.language,
             "check_updates": bool(self.check_updates),
@@ -221,14 +196,7 @@ class AppSettings:
             "update_snooze_until": float(self.update_snooze_until),
             "update_etag": self.update_etag,
             "update_tag": self.update_tag,
-            "last_dir": self.last_dir,
-            "recent": self.recent[:12],
-            "show_safe": bool(self.show_safe),
         }
-        if self.theme is not None:
-            data["theme"] = self.theme
-        if self.export is not None:
-            data["export"] = self.export
         if self.shortcuts:
             data["shortcuts"] = dict(self.shortcuts)
         try:
@@ -247,29 +215,14 @@ class AppSettings:
         return error
 
     def save(self) -> bool:
-        s = self._s
-        s.setValue("ffmpeg", self.ffmpeg)
-        s.setValue("latency_ms", self.latency_ms)
-        s.setValue("volume", self.volume)
-        s.setValue("rate", self.rate)
-        s.setValue("tap_min_ms", self.tap_min_ms)
-        s.setValue("language", self.language)
-        s.setValue("check_updates", "true" if self.check_updates else "false")
-        s.setValue("last_update_check", float(self.update_last_success))
-        s.setValue("update_last_success", float(self.update_last_success))
-        s.setValue("update_last_attempt", float(self.update_last_attempt))
-        s.setValue("update_fail_count", int(self.update_fail_count))
-        s.setValue("update_skip_version", self.update_skip_version)
-        s.setValue("update_snooze_until", float(self.update_snooze_until))
-        s.setValue("update_etag", self.update_etag)
-        s.setValue("update_tag", self.update_tag)
-        s.setValue("last_dir", self.last_dir)
-        s.setValue("recent", self.recent[:12])
-        s.setValue("show_safe", "true" if self.show_safe else "false")
-        s.setValue("geometry", self.geometry)
-        s.setValue("shortcuts", json.dumps(self.shortcuts, ensure_ascii=False))
-        s.sync()
-        return self._save_file()
+        if not self._save_file():
+            return False
+        # 清理旧版本在注册表/INI 中的会话值，尤其不能从这里回填旧工程参数。
+        for key in ("rate", "volume", "show_safe", "geometry", "last_dir", "recent", "theme", "export"):
+            if self._s.contains(key):
+                self._s.remove(key)
+        self._s.sync()
+        return True
 
     def add_recent(self, path: str) -> None:
         path = os.path.abspath(path)
