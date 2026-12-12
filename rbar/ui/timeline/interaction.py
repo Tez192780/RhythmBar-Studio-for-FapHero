@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from PySide6.QtCore import QPoint, QRect, Qt
 from ...core.clips import ClipMove
+from ...core.effects import EffectDrag
 from ...i18n import tr, trf
 from ...model import Note
 from .constants import GUTTER, BPM_H, RULER_H, CLIP_SNAP_PX, fmt_time
@@ -14,6 +15,7 @@ class TimelineInteraction:
     def reset_interaction(self):
         self._mode = ""
         self._anchor = self._hover = self._rubber = self._clip_drag = None
+        self._effect_drag = None
         self._painted_notes = []
         self._drag_orig = {}
         self._snap_guide = None
@@ -212,10 +214,15 @@ class TimelineInteraction:
             if pos.x() < GUTTER:
                 return
             if ev.button() == Qt.LeftButton:
-                idx = self._fx_at(pos)
+                idx, resize = self._fx_hit(pos)
                 st.selected_effect = idx
                 if idx >= 0 and idx < len(self.doc.project.effects):
-                    self.seekRequested.emit(max(0.0, float(self.doc.project.effects[idx].t)))
+                    self.effectDragStarted.emit()
+                    self._press_pos = pos
+                    self._mode = "effect"
+                    self._effect_drag = EffectDrag(self.doc, resize)
+                    self.setCursor(Qt.SizeHorCursor if resize else Qt.ClosedHandCursor)
+                    self.seekRequested.emit(self._effect_drag.start)
                 else:
                     self._mode = "scrub"
                     self.seekRequested.emit(max(0.0, self.x_to_ms(pos.x())))
@@ -281,12 +288,26 @@ class TimelineInteraction:
         self.doc.begin_notes(self.doc.selection)
         self.update()
 
+    def _move_effect(self, pos, modifiers):
+        drag = self._effect_drag
+        dx = pos.x() - self._press_pos.x()
+        delta = dx / self.doc.state.px_per_ms
+        snap = None if modifiers & Qt.AltModifier else self.snap
+        if drag.update(delta, snap):
+            cue = drag.cue
+            self.statusMessage.emit(f"{fmt_time(cue.t)}   ·   {cue.dur_ms:.0f} ms")
+            self.effectPreviewChanged.emit()
+            self.update()
+
     def mouseMoveEvent(self, ev) -> None:  # noqa: N802
         pos = ev.position().toPoint()
         self._mouse_ms = max(0.0, self.x_to_ms(pos.x()))
         self._mouse_row = (self.row_at(pos.y())
                            if self._rows_top() <= pos.y() < self._rows_bottom() else -1)
         st = self.doc.state
+        if self._mode == "effect":
+            self._move_effect(pos, ev.modifiers())
+            return
         if self._mode == "clip" and self._clip_drag:
             self._move_clip_drag(pos, ev.modifiers())
             return
@@ -350,6 +371,10 @@ class TimelineInteraction:
             return
 
         # 悬停
+        if self.is_fx_row(pos.y()):
+            idx, resize = self._fx_hit(pos)
+            self.setCursor(Qt.SizeHorCursor if resize else Qt.OpenHandCursor if idx >= 0 else Qt.ArrowCursor)
+            return
         n = self._note_at(pos)
         bpm = self._bpm_at(pos) if pos.y() <= BPM_H else -1
         if n is not self._hover or bpm != self._hover_bpm:
@@ -371,6 +396,11 @@ class TimelineInteraction:
         mode = self._mode
         self._mode = ""
         self.setCursor(Qt.ArrowCursor)
+        if mode == "effect":
+            self._move_effect(ev.position().toPoint(), ev.modifiers())
+            drag, self._effect_drag = self._effect_drag, None
+            drag.finish()
+            return
         if mode == "clip":
             self._finish_clip_drag()
             return

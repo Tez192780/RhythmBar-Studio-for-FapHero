@@ -944,6 +944,23 @@ _TABLE: dict[str, tuple[str, str]] = {
     "放置音符": ("ノーツを配置", "Place notes"),
     "删除音符": ("ノーツを削除", "Delete notes"),
     "添加音符": ("ノーツを追加", "Add note"),
+    "拖动菱形或色条移动特效点，按住 Alt 可临时关闭吸附。拖动右端调节时长，叠加的特效按比例缩放。": (
+        "ひし形またはバーをドラッグして移動。Alt でスナップを解除し、右端で長さを比例調整できます。",
+        "Drag the diamond or bar to move a cue. Hold Alt to bypass snapping. Drag its right edge to scale all effect durations proportionally."),
+    "保存音符与判定样式包": ("ノーツと判定のスタイルを保存", "Save note and target styles"),
+    "保存音符与判定样式包…": ("ノーツと判定のスタイルを保存…", "Save note and target styles…"),
+    "保存音符种类和判定点设置，稍后从文件菜单导入。": (
+        "ノーツの種類と判定設定を保存し、ファイルメニューから読み込めます。",
+        "Save note types and target settings for later import from the File menu."),
+    "工程已保存。是否在同一文件夹保存音符种类和判定点设置？\n{name}": (
+        "プロジェクトを保存しました。ノーツの種類と判定設定を同じフォルダーに保存しますか？\n{name}",
+        "Project saved. Save note types and target settings in the same folder?\n{name}"),
+    "覆盖样式包": ("スタイルパックを上書き", "Replace style pack"),
+    "样式包已存在，是否覆盖？\n{path}": (
+        "スタイルパックは既に存在します。上書きしますか？\n{path}", "This style pack already exists. Replace it?\n{path}"),
+    "音量、试听速度和安全框仅本次有效，重启后恢复默认值。": (
+        "音量、再生速度、セーフエリアは再起動時に初期値に戻ります。",
+        "Volume, playback speed and safe area reset when you restart the app."),
     # 编辑、诊断、快捷键与控件提示
     "\n\n请在「导出」面板里换一个目录（例如「视频」或桌面）后重试。": (
         "\n\n「書き出し」で別のフォルダー（ビデオ、デスクトップなど）を選び、再試行してください。", "\n\nChoose a different folder in Export (such as Videos or Desktop) and try again."),

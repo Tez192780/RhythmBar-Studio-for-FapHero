@@ -87,6 +87,8 @@ class Doc(QObject):
 
     def _restore(self, snap: dict) -> None:
         changes.restore(self.project, snap)
+        if "effect_index" in snap:
+            self.state.selected_effect = snap["effect_index"]
         if "effects" in snap and not 0 <= self.state.selected_effect < len(self.project.effects):
             self.state.selected_effect = -1
         if "clips" in snap and not self.project.clip_by_id(self.state.selected_clip_id):
@@ -189,6 +191,10 @@ class Doc(QObject):
     def cancel(self) -> None:
         self._pending = self._pending_notes = None
 
+    def effect_snapshot(self) -> dict:
+        return {"effects": [e.to_dict() for e in self.project.effects],
+                "effect_index": self.state.selected_effect}
+
     def commit_external(self, label: str, before: dict, *, emit=True) -> None:
         """Submit a mixed snapshot or an effects-only live edit."""
         if "clips" in before:
@@ -197,7 +203,9 @@ class Doc(QObject):
             self.project.chart.sort()
             after = self.snapshot("theme" in before, "clips" in before, "render" in before)
         else:
-            after = {"effects": [e.to_dict() for e in self.project.effects]}
+            after = self.effect_snapshot()
+            if before["effects"] == after["effects"]:
+                return
         self._record(label, before, after, emit)
 
     # ------------------------------------------------------------- 选择

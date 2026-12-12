@@ -28,15 +28,12 @@ class BackgroundCache:
             for c, _x in self._clips)
         spec_sig = tuple(sorted((cid, getattr(sp, "frames", 0))
                                 for cid, sp in self._specs.items()))
-        fx_sig = tuple((round(float(c.t), 3), round(float(c.dur_ms), 1), c.label())
-                       for c in getattr(self.doc.project, "effects", None) or [])
         return (
             round(st.px_per_ms, 9), self.width(), self.height(), st.show_waveform,
             st.snap_divisor, st.current_lane, tuple(rows),
             tuple((th.style(k).name, th.style(k).color) for k in rows),
             clip_sig, st.selected_clip_id, st.show_video, st.show_spectrum,
-            round(self._dur_ms, 2), spec_sig, fx_sig,
-            int(getattr(st, "selected_effect", -1)),
+            round(self._dur_ms, 2), spec_sig,
         )
 
     def _bg_buffer(self, pw: int, h: int) -> QPixmap:

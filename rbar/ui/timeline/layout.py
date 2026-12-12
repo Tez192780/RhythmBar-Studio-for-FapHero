@@ -46,6 +46,7 @@ class TimelineLayout:
             lo = min([lo] + [c.offset_ms for c, _ in self._clips])
         lo = min(0.0, lo)
         hi = max(hi + 1500.0, self._dur_ms, self.doc.project.media_end_ms())
+        hi = max(hi, max((c.t + c.dur_ms for c in self.doc.project.effects), default=0.0))
         return max(4000.0, hi - lo + 500.0)
 
     # ------------------------------------------------------------ 坐标换算
@@ -218,19 +219,31 @@ class TimelineLayout:
         dx = pos.x() - x2
         return n if 4.0 <= dx <= 10.0 else None
 
-    def _fx_at(self, pos: QPoint) -> int:
-        """命中特效轨上的特效点，返回序号；未命中返回 -1。"""
+    def _fx_hit(self, pos: QPoint) -> tuple[int, bool]:
+        """返回命中序号、是否拖右端。窄条的上下两半也能分别选中起点和终点。"""
         if pos.x() < GUTTER or not self.is_fx_row(pos.y()):
-            return -1
-        cues = getattr(self.doc.project, "effects", None) or []
-        if not cues:
-            return -1
-        best, best_dx = -1, 1e9
-        for i, cue in enumerate(cues):
-            dx = abs(self.ms_to_x(float(cue.t)) - pos.x())
-            if dx <= 9.0 and dx < best_dx:
-                best, best_dx = i, dx
-        return best
+            return -1, False
+        best = None
+        x = pos.x()
+        lower = pos.y() >= self._fx_top() + self._fx_h() - 10
+        for i, cue in enumerate(self.doc.project.effects):
+            left, right = self.ms_to_x(cue.t), self.ms_to_x(cue.t + cue.dur_ms)
+            head, tail = abs(x - left), abs(x - right)
+            if tail <= 6 and (lower or tail < head):
+                rank = (0 if lower else 1, tail, True)
+            elif head <= 8:
+                rank = (1 if lower else 0, head, False)
+            elif left < x < right:
+                rank = (2, 0, False)
+            else:
+                continue
+            key = (*rank[:2], i != self.doc.state.selected_effect, -i)
+            if best is None or key < best[0]:
+                best = (key, i, rank[2])
+        return (-1, False) if best is None else best[1:]
+
+    def _fx_at(self, pos: QPoint) -> int:
+        return self._fx_hit(pos)[0]
 
     def _bpm_at(self, pos: QPoint) -> int:
         if pos.y() > BPM_H:

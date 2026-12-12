@@ -30,7 +30,7 @@ def capture(root: Path, project_file: Path) -> None:
     project.render.progress_bar = project.render.beat_counter = True
     project.render.stat_segments = [StatSegment(0, 1250), StatSegment(1250, 0)]
     kinds = ('glow', 'burst', 'shake', 'stripe', 'flash')
-    project.effects = [EffectCue(1000, [EffectSpec(k, 350) for k in kinds])]
+    project.effects = [EffectCue(1000, [EffectSpec(k, 350, 1.0) for k in kinds])]
     project.save(str(project_file))
     project = Project.load(str(project_file))
     result = {}

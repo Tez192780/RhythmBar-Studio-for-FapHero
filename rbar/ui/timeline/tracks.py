@@ -180,37 +180,6 @@ class TrackPainting:
         p.setPen(QPen(QColor("#33294a")))
         p.drawLine(QPointF(0, y0), QPointF(w, y0))
         p.drawLine(QPointF(0, y0 + hh), QPointF(w, y0 + hh))
-        cues = list(getattr(self.doc.project, "effects", None) or [])
-        sel = getattr(self.doc.state, "selected_effect", -1)
-        p.setFont(self._small)
-        for i, cue in enumerate(cues):
-            x = self.ms_to_x(float(cue.t))
-            if x < rx0 - 40 or x > rx1 + 40:
-                continue
-            active = i == sel
-            cy = y0 + hh * 0.5
-            # 持续时间条
-            x2 = self.ms_to_x(float(cue.t) + float(cue.dur_ms))
-            if x2 - x > 2:
-                p.fillRect(QRectF(x, y0 + hh - 6, x2 - x, 3),
-                           QColor("#9d6bff") if active else QColor("#6a4aa8"))
-            # 标记：小菱形
-            rr = 6.0 if active else 5.0
-            poly = QPolygonF([
-                QPointF(x, cy - rr), QPointF(x + rr, cy),
-                QPointF(x, cy + rr), QPointF(x - rr, cy),
-            ])
-            p.setPen(QPen(QColor("#ffffff") if active else QColor("#c9b8ee"), 1.2))
-            p.setBrush(QBrush(QColor("#ffd166") if active else QColor("#9d6bff")))
-            p.drawPolygon(poly)
-            p.setPen(QColor("#e6edf3") if active else QColor("#b8aecf"))
-            p.drawText(QRectF(x + rr + 3, y0, 160, hh),
-                       Qt.AlignVCenter | Qt.AlignLeft, " + ".join(tr(spec.label()) for spec in cue.specs))
-        if not cues and rx0 <= GUTTER + 2:
-            p.setPen(QColor("#5b5470"))
-            p.drawText(QRectF(GUTTER + 12, y0, w - GUTTER - 20, hh),
-                       Qt.AlignVCenter | Qt.AlignLeft,
-                       tr("特效轨：双击这里添加一个特效点"))
 
     def _draw_fx_label(self, p: QPainter, h: int) -> None:
         y0 = self._fx_top()

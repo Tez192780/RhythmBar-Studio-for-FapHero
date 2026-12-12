@@ -2,13 +2,50 @@
 
 from __future__ import annotations
 
+from itertools import chain
+
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen
-from ...i18n import trf
+from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPolygonF
+from ...i18n import tr, trf
 from .constants import GUTTER, BPM_H, RULER_H, NOTE_W, PLAYHEAD, SEL, LOOP, RANGE_C
 
 
 class OverlayPainting:
+    def _draw_effect_cues(self, p: QPainter, w: int) -> None:
+        # 特效点是可拖动的前景；改变起点或时长不应重建整条波形缓存。
+        top, height = self._fx_top(), self._fx_h()
+        cy = top + height / 2
+        cues = self.doc.project.effects
+        selected = self.doc.state.selected_effect
+        p.save()
+        p.setClipRect(QRectF(GUTTER, top, max(0, w - GUTTER), height))
+        p.setFont(self._small)
+        if not cues:
+            p.setPen(QColor("#8b809c"))
+            p.drawText(QRectF(GUTTER + 12, top, w - GUTTER - 20, height), Qt.AlignVCenter | Qt.AlignLeft,
+                       tr("特效轨：双击这里添加一个特效点"))
+        # 选中的条最后画；即使起点已滚出屏幕，也保留可见的末端。
+        others = ((i, cue) for i, cue in enumerate(cues) if i != selected)
+        active_cue = [(selected, cues[selected])] if 0 <= selected < len(cues) else []
+        for i, cue in chain(others, active_cue):
+            x, end = self.ms_to_x(cue.t), self.ms_to_x(cue.t + cue.dur_ms)
+            if end < GUTTER - 6 or x > w + 8:
+                continue
+            active = i == selected
+            color = QColor("#ffd166" if active else "#b59afa")
+            p.fillRect(QRectF(x, top + 3, end - x, height - 6), QColor(152, 107, 255, 73 if active else 36))
+            p.fillRect(QRectF(x, top + height - 6, end - x, 3), color)
+            p.fillRect(QRectF(end - 2, top + height - 12, 4, 10), color)
+            rr = 6 if active else 5
+            p.setPen(QPen(QColor("#ffffff" if active else "#c9b8ee"), 1.2))
+            p.setBrush(QBrush(color))
+            p.drawPolygon(QPolygonF([QPointF(x, cy - rr), QPointF(x + rr, cy),
+                                     QPointF(x, cy + rr), QPointF(x - rr, cy)]))
+            label = " + ".join(tr(spec.label()) for spec in cue.specs)
+            p.setPen(QColor("#e6edf3" if active else "#b8aecf"))
+            p.drawText(QRectF(x + rr + 3, top, 160, height - 4), Qt.AlignVCenter | Qt.AlignLeft, label)
+        p.restore()
+
     def _style_cache(self, key: str):
         """按类型缓存 QBrush/QPen —— 逐音符 new 对象是最大的开销来源。"""
         c = self._pens.get(key)

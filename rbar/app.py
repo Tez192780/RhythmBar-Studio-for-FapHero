@@ -110,12 +110,6 @@ def main(argv: list[str] | None = None) -> int:
     settings = AppSettings()
     i18n.set_language(settings.language)
     win = MainWindow(settings)
-    geo = settings.geometry
-    if geo:
-        try:
-            win.restoreGeometry(geo)
-        except Exception as exc:
-            logging.warning("无法恢复窗口位置：%s", exc)
     win.show()
 
     # 命令行给的文件直接打开
