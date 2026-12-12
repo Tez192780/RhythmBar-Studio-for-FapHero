@@ -84,7 +84,7 @@ class ChartPanel(QWidget):
         self.sp_offset.valueChanged.connect(self._apply_offset)
         f2.addRow("节拍偏移", _row(self.sp_offset, self._btn_offset_from_playhead()))
         self.cb_snap = QComboBox()
-        from ..timeline import SNAP_CHOICES
+        from ..timeline.constants import SNAP_CHOICES
 
         for label, div in SNAP_CHOICES:
             self.cb_snap.addItem(label, div)
