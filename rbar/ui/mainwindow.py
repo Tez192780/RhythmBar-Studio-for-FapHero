@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import os
 import logging
+import os
 import time
 
-from PySide6.QtCore import QElapsedTimer, QEvent, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QElapsedTimer, QEvent, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -37,15 +37,15 @@ from .. import APP_NAME, __version__
 from .. import i18n
 from .. import shortcuts
 from ..audio import DEFAULT_SR, AudioEngine, FFMPEG_NAME
-from ..services.media import MediaSession
 from ..core import clips, notes, tempo
 from ..doc import Doc
 from ..exporter import (check_output_writable, compute_range, estimate_size_mb,
                         export_still)
 from ..model import PROJECT_EXT, FORMATS, ExportSettings, Note, Project
 from ..settings import AppSettings
-from ..services.projects import ProjectStore
 from ..services.export import ExportJob
+from ..services.media import MediaSession
+from ..services.projects import ProjectStore
 from ..tasks import Task
 from ..theme import Theme
 from ..updater import PAGE as RELEASES_PAGE, pick_asset
@@ -1088,7 +1088,7 @@ class MainWindow(QMainWindow):
         # 暂停且位置没变时不要每 16ms 重绘预览、做频谱 FFT（空闲 CPU 大头）
         if playing or pos != self._last_ui_pos:
             self._update_playhead(pos, force=False)
-        error = self._store.writer.take_error()
+        error = self._store.take_error()
         if error:
             self.statusBar().showMessage(f"自动保存失败：{error}", 10000)
         if self.doc.dirty and time.time() - self._last_autosave > 90:
@@ -2195,7 +2195,7 @@ class MainWindow(QMainWindow):
             self._export_task.wait(5)
             self._export_task = None
             QApplication.restoreOverrideCursor()
-        self._store.writer.close()
+        self._store.close()
         try:
             self.engine.shutdown()
         except Exception:

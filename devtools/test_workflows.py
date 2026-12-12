@@ -187,7 +187,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(w.doc.project.path, path)
         w.doc.add_notes('add', [Note(300)])
         w._autosave()
-        w._store.writer.flush()
+        w._store.flush()
         os.utime(path, (1000, 1000))
         w.set_project(Project())
         w.silent = False

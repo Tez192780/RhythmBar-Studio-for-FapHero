@@ -11,10 +11,19 @@ from ..storage import AutosaveWriter
 
 class ProjectStore:
     def __init__(self):
-        self.writer = AutosaveWriter()
+        self._writer = AutosaveWriter()
+
+    def flush(self) -> None:
+        self._writer.flush()
+
+    def take_error(self) -> str | None:
+        return self._writer.take_error()
+
+    def close(self) -> None:
+        self._writer.close()
 
     def load(self, path: str, ask_recover: Callable[[str], bool]) -> tuple[Project, bool]:
-        self.writer.flush()
+        self.flush()
         path = os.path.abspath(path)
         project = Project.load(path)
         if self.canonical_path(path) == path:
@@ -28,7 +37,7 @@ class ProjectStore:
         return project, False
 
     def save(self, project: Project, path: str) -> None:
-        self.writer.flush()
+        self.flush()
         project.save(path)
         self._remove_autosaves(project.path)
 
@@ -42,7 +51,7 @@ class ProjectStore:
             folder = os.path.join(os.path.expanduser("~"), ".rbar")
             os.makedirs(folder, exist_ok=True)
             path = os.path.join(folder, "autosave" + PROJECT_EXT)
-        self.writer.submit(path, project._to_save_dict(path))
+        self._writer.submit(path, project._to_save_dict(path))
 
     @staticmethod
     def canonical_path(path: str) -> str:

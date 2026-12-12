@@ -113,7 +113,7 @@ class MediaSession(QObject):
                 if generation == self._generation:
                     self._restore_next(project, ffmpeg)
 
-            QTimer.singleShot(0, self, begin)
+            QTimer.singleShot(0, begin)
         return gone
 
     def _restore_next(self, project, ffmpeg):

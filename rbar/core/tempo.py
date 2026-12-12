@@ -1,6 +1,7 @@
 """片段节拍命令。编辑使用源内毫秒，界面在边界处换算时间轴坐标。"""
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 from ..model import MediaClip, Project
@@ -18,12 +19,19 @@ def timeline_map(clip: MediaClip) -> TimeMap:
 
 def beats(project: Project, duration_ms: float) -> list[float]:
     """拼接各段的节拍供节拍器使用，媒体之间的空档没有节拍。"""
+    def grid(tm: TimeMap, start: float, end: float) -> list[float]:
+        try:
+            return tm.grid_lines(start, end, 1.0, limit=None)
+        except (ValueError, ArithmeticError):
+            logging.exception("无效的节拍范围：%s 至 %s", start, end)
+            return []
+
     if not project.audio_clips:
-        return project.chart.timemap.grid_lines(0.0, duration_ms or 60000.0, 1.0, limit=None)
+        return grid(project.chart.timemap, 0.0, duration_ms or 60000.0)
     times = []
     for clip in project.audio_clips:
-        grid = clip.timemap.grid_lines(clip.src_start_ms, clip.source_end_ms(), 1.0, limit=None)
-        times.extend(clip.source_to_timeline(t) for t in grid)
+        positions = grid(clip.timemap, clip.src_start_ms, clip.source_end_ms())
+        times.extend(clip.source_to_timeline(t) for t in positions)
     return sorted(times)
 
 
