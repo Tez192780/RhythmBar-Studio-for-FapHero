@@ -17,7 +17,7 @@ from ..doc import Doc
 from ..tasks import Task
 from ..i18n import current_language, tr, trf
 from ..score import card, i18n as si18n, model
-from .panels import _scroll
+from .widgets import _scroll
 
 
 class ScorePanel(QWidget):
