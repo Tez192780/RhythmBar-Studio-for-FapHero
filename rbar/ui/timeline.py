@@ -19,6 +19,8 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QMenu, QWidget
 
+from ..core import notes
+from ..core.clips import ClipMove
 from ..doc import Doc
 from ..i18n import tr, trf
 from ..model import Note
@@ -373,13 +375,7 @@ class TimelineWidget(QWidget):
         st = self.doc.state
         if not st.snap_on or st.snap_divisor <= 0:
             return float(ms)
-        clip = self.doc.project.audio_clip_at(ms)
-        if clip is None:
-            if not self.doc.project.audio_clips:
-                return self.doc.project.chart.timemap.snap(ms, st.snap_divisor)
-            return float(ms)
-        src = clip.timeline_to_source(ms)
-        return clip.source_to_timeline(clip.timemap.snap(src, st.snap_divisor))
+        return notes.snap(self.doc.project, ms, st.snap_divisor)
 
     # ------------------------------------------------------------ 绘制
     def paintEvent(self, ev) -> None:  # noqa: N802
@@ -1334,34 +1330,13 @@ class TimelineWidget(QWidget):
     def _begin_clip_drag(self, clip, pos: QPoint) -> None:
         self._select_clip(clip)
         self.clipMoveStarted.emit()
-        group = self.doc.project.linked_clips(clip)
-        if not group:
-            group = [clip]
         self.doc.begin(include_clips=True)
         self._mode = "clip"
         self._press_pos = pos
         self._press_ms = self.x_to_ms(pos.x())
-        self._clip_drag = {
-            "clip": clip,
-            "group": group,
-            "orig": {c.id: float(c.offset_ms) for c in group},
-            "notes": {c.id: [(n, float(n.t)) for n in self.doc.project.notes_of_clip(c.id)]
-                      for c in group if c.kind == "audio"},
-            "last": 0.0,
-        }
+        self._clip_drag = ClipMove(self.doc.project, clip)
         self._snap_guide = None
         self.update()
-
-    def _clips_overlap(self, group) -> bool:
-        gids = {c.id for c in group}
-        for a in group:
-            for b in self.doc.project.clips:
-                if b.id in gids or b.kind != a.kind:
-                    continue
-                if (a.offset_ms < b.end_ms() - 1e-6
-                        and a.end_ms() > b.offset_ms + 1e-6):
-                    return True
-        return False
 
     def _clip_snap(self, raw_delta: float, group) -> tuple[float, float | None]:
         st = self.doc.state
@@ -1378,7 +1353,7 @@ class TimelineWidget(QWidget):
         best_gap = threshold + 1.0
         best_target = None
         for c in group:
-            orig = self._clip_drag["orig"][c.id]
+            orig = self._clip_drag.orig[c.id]
             for edge in (orig, orig + c.duration_ms):
                 for tgt in targets:
                     d = tgt - edge
@@ -1394,41 +1369,28 @@ class TimelineWidget(QWidget):
         if not d:
             return
         raw = self.x_to_ms(pos.x()) - self._press_ms
-        group = d["group"]
-        min_orig = min(d["orig"].values())
+        group = d.group
+        min_orig = min(d.orig.values())
         raw = max(-min_orig, raw)
         if modifiers & Qt.AltModifier:
             delta, guide = raw, None
         else:
             delta, guide = self._clip_snap(raw, group)
             delta = max(-min_orig, delta)
-        # 先试探位置，音频/视频轨都不允许重叠
-        for c in group:
-            c.offset_ms = d["orig"][c.id] + delta
-        if self._clips_overlap(group):
-            for c in group:
-                c.offset_ms = d["orig"][c.id] + d["last"]
+        previous = d.last
+        if not d.try_move(delta):
             self.statusMessage.emit(tr("片段重叠：换个位置（按住 Alt 可临时关吸附）"))
             self._snap_guide = None
             self.update()
             return
-        shift = delta - d["last"]
-        if abs(shift) > 1e-9:
-            for c in group:
-                if c.kind != "audio":
-                    continue
-                for n, _orig_t in d["notes"].get(c.id, []):
-                    n.t = max(0.0, n.t + shift)
-            d["last"] = delta
-            self.doc.project.invalidate_clips()
-            self.doc.project.chart.sort()
+        if d.last != previous:
             self.notesChanged.emit()
             self._bg = None
             self.update()
         self._snap_guide = guide
         self.statusMessage.emit(
-            trf("移动片段：{a} → {b}", a=fmt_time(d["orig"][d["clip"].id]),
-                b=fmt_time(d["clip"].offset_ms)))
+            trf("移动片段：{a} → {b}", a=fmt_time(d.orig[d.clip.id]),
+                b=fmt_time(d.clip.offset_ms)))
 
     def _finish_clip_drag(self) -> None:
         d = self._clip_drag
@@ -1437,7 +1399,7 @@ class TimelineWidget(QWidget):
         self._snap_guide = None
         if not d:
             return
-        if abs(d["last"]) > 1e-9:
+        if abs(d.last) > 1e-9:
             self.doc.commit("移动片段")
             self.clipMoved.emit()
         else:
@@ -1840,24 +1802,12 @@ class TimelineWidget(QWidget):
         """由主窗口告知剪贴板有没有内容（右键菜单据此决定是否显示"粘贴"）。"""
         self._clipboard_has = bool(has_clip)
     def _set_type(self, key: str) -> None:
-        rows = self.rows()
-        lane = rows.index(key) if key in rows else 0
-
-        def fn():
-            for n in self.doc.selection:
-                n.type = key
-                n.lane = lane
-
-        self.doc.change_notes("修改类型", fn)
+        notes.set_type(self.doc, key)
         self.notesChanged.emit()
         self.update()
 
     def _quantize(self) -> None:
-        def fn():
-            for n in self.doc.selection:
-                n.t = self.snap(n.t)
-
-        self.doc.change_notes("量化", fn)
+        notes.quantize(self.doc, self.snap)
         self.notesChanged.emit()
         self.update()
 
@@ -1877,24 +1827,7 @@ class TimelineWidget(QWidget):
         self.update()
 
     def _extend_hold(self, bars: float) -> None:
-        sel = list(self.doc.selection)
-        if not sel:
-            return
-        n0 = sel[0]
-        clip = self.doc.project.clip_by_id(n0.clip_id) or self.doc.project.audio_clip_at(n0.t)
-        bpm = 120.0
-        if clip is not None:
-            src = clip.timeline_to_source(self._pos_ms)
-            bpm = clip.timemap.bpm_at(src)
-        elif not self.doc.project.audio_clips:
-            bpm = self.doc.project.chart.timemap.bpm_at(self._pos_ms)
-        delta = (60000.0 / bpm) * 4.0 * bars
-
-        def fn():
-            for n in self.doc.selection:
-                n.dur = max(0.0, n.dur + delta)
-
-        self.doc.change_notes("调整长条", fn)
+        notes.extend_hold(self.doc, bars, self._pos_ms)
         self.notesChanged.emit()
         self.update()
 

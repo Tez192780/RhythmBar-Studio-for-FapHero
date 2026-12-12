@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import copy
-import math
 import os
 import logging
 import time
@@ -40,6 +38,7 @@ from .. import i18n
 from .. import shortcuts
 from ..audio import AudioEngine, FFMPEG_NAME
 from ..services.media import MediaSession
+from ..core import clips, notes
 from ..doc import Doc
 from ..exporter import (check_output_writable, compute_range, estimate_size_mb,
                         export_still)
@@ -542,44 +541,9 @@ class MainWindow(QMainWindow):
             self._info("先选片段", "先在视频轨或音频轨点击选中要切分的片段。")
             return
         cut = float(self.position_ms)
-        if not c.contains_time(cut) or cut - c.offset_ms < 2.0 or c.end_ms() - cut < 2.0:
+        if not clips.split(self.doc, c, cut):
             self._info("切分位置无效", "把当前时间移到片段内部再切分。")
             return
-        import uuid
-        group = self.doc.project.linked_clips(c)
-        before = self.doc.snapshot(include_clips=True)
-        right_link = uuid.uuid4().hex[:10]
-        new_clips = []
-        for old in group:
-            if not old.contains_time(cut):
-                continue
-            left_dur = cut - old.offset_ms
-            right_dur = old.end_ms() - cut
-            if left_dur < 2 or right_dur < 2:
-                continue
-            right = old.clone()
-            right.offset_ms = cut
-            right.src_start_ms = old.timeline_to_source(cut)
-            right.duration_ms = right_dur
-            right.link_id = right_link if old.link_id else ""
-            old.duration_ms = left_dur
-            new_clips.append(right)
-            if old.kind == "audio":
-                for n in list(self.doc.project.chart.notes):
-                    if n.clip_id != old.id:
-                        continue
-                    if n.t >= cut:
-                        n.clip_id = right.id
-                    elif n.t + n.dur > cut > n.t:
-                        # 长条跨切点：拆成两条
-                        right_n = Note(cut, n.type, n.lane, n.end - cut, n.side, right.id)
-                        n.dur = cut - n.t
-                        self.doc.project.chart.notes.append(right_n)
-        if not new_clips:
-            self.doc.cancel()
-            return
-        self.doc.project.clips.extend(new_clips)
-        self.doc.commit_external("切分片段", before)
         self._rebuild_media()
         self.statusBar().showMessage(
             i18n.trf("已切分片段：{name}", name=c.label), 3000)
@@ -588,15 +552,7 @@ class MainWindow(QMainWindow):
         c = self._selected_clip()
         if c is None:
             return
-        group = self.doc.project.linked_clips(c)
-        ids = {x.id for x in group}
-        before = self.doc.snapshot(include_clips=True)
-        self.doc.project.clips = [x for x in self.doc.project.clips if x.id not in ids]
-        self.doc.project.chart.notes = [
-            n for n in self.doc.project.chart.notes if n.clip_id not in ids]
-        self.doc.state.selected_clip_id = ""
-        self.doc.clear_selection()
-        self.doc.commit_external("删除片段", before)
+        clips.delete(self.doc, c)
         self._rebuild_media()
         self.panel_chart.refresh()
 
@@ -681,16 +637,16 @@ class MainWindow(QMainWindow):
             self.panel_stats.refresh()
         if fields & {"render", "clips", "timemap"}:
             self.panel_chart.refresh()
-        if fields & {"clips", "timemap", "timing"}:
+        if fields.timing_changed:
             self._push_beats()
         if "size" in fields:
             self.panel_export.refresh()
         if "effects" in fields:
             self.panel_effect.sync()
-        if fields & {"notes", "patches", "clips", "render"}:
+        if fields.notes_changed or fields & {"clips", "render"}:
             self.panel_export.refresh_estimate()
             self._update_counts()
-        if fields - {"visual", "export", "timing", "size"}:
+        if fields.history_changed:
             self.panel_history.refresh()
             self.a_undo.setEnabled(self.doc.can_undo())
             self.a_redo.setEnabled(self.doc.can_redo())
@@ -1057,9 +1013,6 @@ class MainWindow(QMainWindow):
         self._task_failed(msg)
 
     def _media_ready(self, path: str, mode: str, res, position: float) -> None:
-        from ..model import MediaClip
-        import uuid
-
         self._media_busy = False
         self.unsetCursor()
         samples, sr, info, film = res
@@ -1067,59 +1020,20 @@ class MainWindow(QMainWindow):
         if not is_video and samples is None:
             self._warn("导入失败", "没有可用的音视频轨道。")
             return
-        project = self.doc.project
-        if mode == "insert" and any(c.offset_ms < position < c.end_ms() for c in project.clips):
-            self._warn("无法插入", "插入点位于片段内部，请先切分片段或选择片段边界。")
-            return
-        before = self.doc.snapshot(include_clips=True)
-        self.media.remember(path, res)
         audio_ms = (samples.shape[0] * 1000.0 / sr) if samples is not None else 0.0
         video_ms = 0.0
         if is_video and film is not None and getattr(film, "count", 0):
             video_ms = float(film.times[-1]) + float(film.step_ms)
         if info is not None:
             video_ms = max(video_ms, float(info.duration_ms or 0.0))
-        group_dur = max(audio_ms, video_ms, 1000.0)
-
-        clips = self.doc.project.clips
-        if mode == "replace":
-            clips.clear()
-            start = 0.0
-        elif mode == "insert":
-            start = position
-            moved = {c.id for c in clips if c.offset_ms >= start}
-            for c in clips:
-                if c.id in moved:
-                    c.offset_ms += group_dur
-            for note in project.chart.notes:
-                if note.clip_id in moved:
-                    note.t += group_dur
-        else:                                   # append
-            start = self.doc.project.media_end_ms()
-
-        link = uuid.uuid4().hex[:10] if is_video and samples is not None else ""
-        made: list[MediaClip] = []
-        if is_video:
-            made.append(MediaClip(path=path, kind="video", offset_ms=start,
-                                  duration_ms=max(video_ms, 1000.0),
-                                  name=os.path.basename(path), has_audio=False,
-                                  link_id=link))
-        if samples is not None:
-            made.append(MediaClip(path=path, kind="audio", offset_ms=start,
-                                  duration_ms=max(audio_ms, 1000.0),
-                                  name=(os.path.basename(path) + "（音频）") if is_video
-                                  else os.path.basename(path),
-                                  has_audio=True, link_id=link))
-        clips.extend(made)
-
-        unbound = 0
-        if mode == "replace":
-            for note in project.chart.notes:
-                owner = project.audio_clip_at(note.t)
-                note.clip_id = owner.id if owner else ""
-                if owner is None:
-                    unbound += 1
-        self.doc.commit_external("导入媒体", before)
+        try:
+            made, group_dur, unbound = clips.insert_media(
+                self.doc, path, mode, position, audio_ms=audio_ms if samples is not None else None,
+                video_ms=video_ms if is_video else None)
+        except ValueError as exc:
+            self._warn("无法插入", str(exc))
+            return
+        self.media.remember(path, res)
         self._rebuild_media()
         if made:
             target = next((c for c in made if c.kind == "audio"), made[0])
@@ -1136,7 +1050,7 @@ class MainWindow(QMainWindow):
                     else ("视频（无声）" if is_video else "音频"))
         self.statusBar().showMessage(
             f"已{mode_txt}：{os.path.basename(path)}（{group_dur / 1000:.1f}s，{kind_txt}）"
-            f"　时间轴共 {len(clips)} 段 / {self._video_len() / 1000:.1f}s"
+            f"　时间轴共 {len(self.doc.project.clips)} 段 / {self._video_len() / 1000:.1f}s"
             + (f"　保留了 {unbound} 个未绑定音符" if unbound else ""), 9000)
         if not getattr(self, "_zoomed_once", False):
             self.timeline.zoom_to_fit()
@@ -1292,11 +1206,7 @@ class MainWindow(QMainWindow):
             return
         st = self.doc.state
         if st.tap_quantize and st.snap_on:
-            if clip is not None:
-                src = clip.timeline_to_source(pos)
-                pos = clip.source_to_timeline(clip.timemap.snap(src, st.snap_divisor))
-            else:
-                pos = self.doc.project.chart.timemap.snap(pos, st.snap_divisor)
+            pos = notes.snap(self.doc.project, pos, st.snap_divisor, clip)
         rows = self.doc.project.theme.active_rows()
         if not rows:
             return
@@ -1329,121 +1239,26 @@ class MainWindow(QMainWindow):
         """
         if not self._clipboard:
             return
-        rows = self.doc.project.theme.active_rows()
-        clip_rows = []
-        for d in self._clipboard:
-            t = str(d.get("type", ""))
-            clip_rows.append(rows.index(t) if t in rows else int(d.get("lane", 0)))
-        top = min(clip_rows) if clip_rows else 0
         if at_ms is None:
             tl = self.timeline
             at_ms = getattr(tl, "_mouse_ms", None) or self.position_ms
             if at_row is None:
                 r = getattr(tl, "_mouse_row", -1)
                 at_row = None if r < 0 else r
-        d_row = 0 if at_row is None else (int(at_row) - top)
-        base = float(at_ms)
-        added = []
-
-        def fn():
-            for d, crow in zip(self._clipboard, clip_rows):
-                n = Note.from_dict(d)
-                n.t = max(0.0, base + (n.t - self._clip_anchor))
-                owner = self.doc.project.audio_clip_at(n.t)
-                if owner is None and self.doc.project.audio_clips:
-                    continue
-                n.clip_id = owner.id if owner is not None else ""
-                if at_row is not None and rows:
-                    n.lane = max(0, min(len(rows) - 1, crow + d_row))
-                    n.type = rows[n.lane]
-                added.append(n)
-
-        fn()
-        if not added:
+        count = notes.paste(self.doc, self._clipboard, self._clip_anchor, at_ms, at_row)
+        if not count:
             self.statusBar().showMessage(i18n.tr("空档不能粘贴：目标位置没有音频片段"), 2000)
             return
-        self.doc.add_notes("粘贴", added)
-        self.doc.set_selection(added)
-        self.on_notes_changed()
-        self.statusBar().showMessage(i18n.trf("粘贴 {n} 个音符", n=len(added)), 2000)
+        self.statusBar().showMessage(i18n.trf("粘贴 {n} 个音符", n=count), 2000)
 
     def duplicate_forward(self) -> None:
-        sel = sorted(self.doc.selection, key=lambda n: n.t)
-        if not sel:
-            return
-        clip = self.doc.project.clip_by_id(sel[0].clip_id) or self.doc.project.audio_clip_at(sel[0].t)
-        if clip is None and self.doc.project.audio_clips:
-            return
-        if clip is not None:
-            tm = clip.timemap
-            b0 = tm.beat(clip.timeline_to_source(sel[0].t))
-            b1 = tm.beat(clip.timeline_to_source(max(n.end for n in sel)))
-        else:
-            tm = self.doc.project.chart.timemap
-            b0, b1 = tm.beat(sel[0].t), tm.beat(max(n.end for n in sel))
-        bar = 4.0
-        span = max(1.0, b1 - b0)                 # 至少一个整拍
-        if span > bar:
-            # 向上取整到整小节：向下取整会让长选区复制后和原选区重叠
-            span = math.ceil(span / bar - 1e-9) * bar
-        if clip is not None:
-            delta = (clip.source_to_timeline(tm.ms(b0 + span))
-                     - clip.source_to_timeline(tm.ms(b0)))
-        else:
-            delta = tm.ms(b0 + span) - tm.ms(b0)
-        added = []
-
-        def fn():
-            for n in sel:
-                c = copy.deepcopy(n)
-                c.t += delta
-                owner = self.doc.project.audio_clip_at(c.t)
-                if owner is None and self.doc.project.audio_clips:
-                    continue
-                c.clip_id = owner.id if owner else ""
-                added.append(c)
-
-        fn()
-        if not added:
-            return
-        self.doc.add_notes("向后复制", added)
-        self.doc.set_selection(added)
-        self.on_notes_changed()
+        notes.duplicate_forward(self.doc)
 
     def quantize_selection(self) -> None:
-        if not self.doc.selection:
-            return
-        st = self.doc.state
-
-        def fn():
-            for n in self.doc.selection:
-                clip = (self.doc.project.clip_by_id(n.clip_id)
-                        or self.doc.project.audio_clip_at(n.t))
-                if clip is not None:
-                    src = clip.timeline_to_source(n.t)
-                    n.t = clip.source_to_timeline(clip.timemap.snap(src, st.snap_divisor))
-                elif not self.doc.project.audio_clips:
-                    n.t = self.doc.project.chart.timemap.snap(n.t, st.snap_divisor)
-
-        self.doc.change_notes("量化", fn)
-        self.on_notes_changed()
+        notes.quantize(self.doc)
 
     def mirror_selection(self) -> None:
-        sel = sorted(self.doc.selection, key=lambda n: n.t)
-        if len(sel) < 2:
-            return
-        t0, t1 = sel[0].t, max(n.end for n in sel)
-
-        def fn():
-            for n in self.doc.selection:
-                n.t = t0 + (t1 - n.end)
-                if self.doc.project.audio_clips:
-                    owner = self.doc.project.audio_clip_at(n.t)
-                    if owner is not None:
-                        n.clip_id = owner.id
-
-        self.doc.change_notes("镜像", fn)
-        self.on_notes_changed()
+        notes.mirror(self.doc)
 
     def set_loop_here(self) -> None:
         st = self.doc.state
@@ -1548,31 +1363,8 @@ class MainWindow(QMainWindow):
         if not times:
             self._info("没有可填充的位置", "先在时间轴上框选一段，或点「手动输入区间」。")
             return
-        keys = dlg.type_keys()
-        lane_of = {k: i for i, (k, _n) in enumerate(rows)}
-        base = len(chart)
-        new_notes: list[Note] = []
-        seen: set[tuple[float, int]] = set()
-        for i, t in enumerate(times):
-            owner = self.doc.project.audio_clip_at(t)
-            if clip is not None:
-                if not clip.contains_time(t):
-                    continue
-                owner = clip
-            elif self.doc.project.audio_clips and owner is None:
-                continue
-            k = keys[i % len(keys)]
-            lane = lane_of.get(k, 0)
-            key = (round(float(t), 3), lane)
-            if key in seen:
-                continue
-            seen.add(key)
-            if chart.find_at(t, lane, 0.5) is not None:
-                continue
-            new_notes.append(Note(t, k, lane, clip_id=owner.id if owner else ""))
-        self.doc.add_notes("区间填充", new_notes)
-        self.on_notes_changed()
-        self.statusBar().showMessage(i18n.trf("已填充 {n} 个音符", n=len(chart) - base), 5000)
+        count = notes.fill(self.doc, times, dlg.type_keys(), clip)
+        self.statusBar().showMessage(i18n.trf("已填充 {n} 个音符", n=count), 5000)
 
     # ============================================================ 鼠标模式
     TOOLS = ("select", "draw", "range")
@@ -2424,26 +2216,10 @@ class MainWindow(QMainWindow):
         super().keyPressEvent(ev)
 
     def nudge_selection(self, delta_ms: float) -> None:
-        if not self.doc.selection:
-            return
-
-        def apply():
-            for n in self.doc.selection:
-                n.t = max(0.0, n.t + delta_ms)
-
-        self.doc.change_notes("微调位置", apply)
+        notes.nudge(self.doc, delta_ms)
 
     def nudge_selection_row(self, d: int) -> None:
-        rows = self.doc.project.theme.active_rows()
-        if not rows or not self.doc.selection:
-            return
-
-        def apply():
-            for n in self.doc.selection:
-                n.lane = max(0, min(len(rows) - 1, n.lane + d))
-                n.type = rows[n.lane]
-
-        self.doc.change_notes("换行", apply)
+        notes.nudge_row(self.doc, d)
 
     def dragEnterEvent(self, ev) -> None:  # noqa: N802
         if ev.mimeData().hasUrls():

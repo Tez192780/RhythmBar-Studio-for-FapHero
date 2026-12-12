@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import copy
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QObject, Signal
 
-from .model import Note, Project, UndoStack
-from .timing import TimeMap
-from .theme import Theme
+from .core import changes
+from .core.history import UndoStack
+from .model import Note, Project
 
 
 @dataclass
@@ -73,69 +72,25 @@ class Doc(QObject):
         self._clean_revision = self.undo_stack.revision
         self._pending_notes = None
         self.note_revision = 0
-        self.last_changes: set[str] = set()
+        self.last_changes = changes.ChangeSet()
 
     def _notify(self, label, fields):
-        self.last_changes = set(fields)
-        if self.last_changes & {"notes", "patches"}:
+        self.last_changes = changes.ChangeSet(fields)
+        if self.last_changes.notes_changed:
             self.note_revision += 1
         if "effects" in self.last_changes:
             self.project.invalidate_effects()
         self.changed.emit(label)
 
     def snapshot(self, include_theme=False, include_clips=False, include_render=False) -> dict:
-        """复杂编辑的兜底快照；提交时剔除未变化的域。"""
-        project = self.project
-        snap = {"notes": [n.values() for n in project.chart.notes],
-                "timemap": project.chart.timemap.to_dict(),
-                "effects": [e.to_dict() for e in project.effects]}
-        if include_theme:
-            snap["theme"] = copy.deepcopy(project.theme.to_dict())
-        if include_clips:
-            snap["clips"] = [c.to_dict() for c in project.clips]
-        if include_render:
-            snap["render"] = project.render.to_dict()
-        return snap
+        return changes.snapshot(self.project, include_theme, include_clips, include_render)
 
     def _restore(self, snap: dict) -> None:
-        chart = self.project.chart
-        if "timemap" in snap:
-            chart.timemap = TimeMap.from_dict(snap["timemap"])
-        if "notes" in snap:
-            chart.notes = [Note(*row) for row in snap["notes"]]
-        for remove, insert in snap.get("patches", ()):
-            # Sorted positions disambiguate even identical simultaneous notes. Each
-            # patch is relative to its predecessor, not to the final sorted list.
-            if len(remove) + len(insert) < 32:
-                for i in reversed(remove):
-                    chart.notes.pop(i)
-                for i, row in insert:
-                    chart.notes.insert(i, Note(*row))
-            else:
-                discarded = set(remove)
-                keep = iter(n for i, n in enumerate(chart.notes) if i not in discarded)
-                additions = dict(insert)
-                size = len(chart.notes) - len(remove) + len(insert)
-                chart.notes = [Note(*additions[i]) if i in additions else next(keep) for i in range(size)]
-        if "notes" in snap or snap.get("patches"):
-            chart.reindex()
-        if "effects" in snap:
-            from .model import EffectCue
-            self.project.effects = [EffectCue.from_dict(x) for x in snap["effects"]]
-            self.project.sort_effects()
-            if not 0 <= self.state.selected_effect < len(self.project.effects):
-                self.state.selected_effect = -1
-        if "clips" in snap:
-            from .model import MediaClip
-            self.project.clips = [MediaClip.from_dict(x) for x in snap["clips"]]
-            self.project.sync_media_paths()
-            if not self.project.clip_by_id(self.state.selected_clip_id):
-                self.state.selected_clip_id = ""
-        if "theme" in snap:
-            self.project.theme = Theme.from_dict(copy.deepcopy(snap["theme"]))
-        if "render" in snap:
-            from .model import RenderSettings
-            self.project.render = RenderSettings.from_dict(snap["render"])
+        changes.restore(self.project, snap)
+        if "effects" in snap and not 0 <= self.state.selected_effect < len(self.project.effects):
+            self.state.selected_effect = -1
+        if "clips" in snap and not self.project.clip_by_id(self.state.selected_clip_id):
+            self.state.selected_clip_id = ""
         self.selection.clear()
         self._mark_dirty(self._clean_revision != self.undo_stack.revision)
         self._notify("撤销", snap.keys() - {"_rev"})
@@ -182,18 +137,11 @@ class Doc(QObject):
         if emit:
             self._notify(label, fields)
 
-    def _rows(self, notes) -> list[tuple[int, tuple]]:
-        """Small edits use the time index. Large selections use one linear scan."""
-        chart = self.project.chart
-        if len(notes) < 32:
-            return sorted((i, n.values()) for n in notes if (i := chart.index_of(n)) >= 0)
-        selected = set(notes)
-        return [(i, n.values()) for i, n in enumerate(chart.notes) if n in selected]
+    def _rows(self, notes):
+        return changes.note_rows(self.project.chart, notes)
 
     def _record_rows(self, label, old, new):
-        def patch(src, dest):
-            return {"patches": [([i for i, _ in src], dest)]}
-        self._record(label, patch(new, old), patch(old, new))
+        self._record(label, changes.note_patch(new, old), changes.note_patch(old, new))
 
     def add_notes(self, label: str, notes: list[Note]) -> None:
         if len(notes) == 1:
