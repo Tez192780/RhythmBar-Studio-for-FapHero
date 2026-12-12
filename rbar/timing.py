@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+from math import isfinite
 from bisect import bisect_right
 from dataclasses import dataclass
 
@@ -43,8 +44,12 @@ class TimeMap:
     def set_segments(self, segments: list[BpmSegment], offset_ms: float | None = None) -> None:
         if offset_ms is not None:
             self.offset_ms = float(offset_ms)
+        if not isfinite(self.offset_ms):
+            raise ValueError("节拍偏移无效")
         cleaned: list[BpmSegment] = []
         for s in sorted(segments, key=lambda s: float(s.time_ms)):
+            if not isfinite(float(s.bpm)) or not isfinite(float(s.time_ms)):
+                raise ValueError("BPM 分段时间或速度无效")
             bpm = min(MAX_BPM, max(MIN_BPM, float(s.bpm)))
             t = float(s.time_ms)
             if cleaned and t - cleaned[-1].time_ms < 1e-6:
@@ -57,7 +62,9 @@ class TimeMap:
             cleaned.append(BpmSegment(t, bpm))
         if not cleaned:
             cleaned = [BpmSegment(self.offset_ms, 120.0)]
-        cleaned[0].time_ms = self.offset_ms
+        # 跨过变速点时保留此前的 BPM 历史；不能把首段移到第二段之后。
+        if len(cleaned) == 1 or self.offset_ms < cleaned[1].time_ms - 1e-6:
+            cleaned[0].time_ms = self.offset_ms
         self.segments = cleaned
 
         self._t = [s.time_ms for s in cleaned]
@@ -66,6 +73,9 @@ class TimeMap:
         self._beat = [0.0] * len(cleaned)
         for i in range(1, len(cleaned)):
             self._beat[i] = self._beat[i - 1] + (self._t[i] - self._t[i - 1]) / self._ms_per_beat[i - 1]
+
+        origin = self.beat(self.offset_ms)
+        self._beat = [beat - origin for beat in self._beat]
 
     # ------------------------------------------------------------------ 查询
     def _index_at_ms(self, t: float) -> int:
@@ -107,7 +117,7 @@ class TimeMap:
         b = self.beat(t_ms)
         return self.ms(round(b / step) * step)
 
-    def grid_lines(self, t0: float, t1: float, divisor: float, limit: int = 4000) -> list[float]:
+    def grid_lines(self, t0: float, t1: float, divisor: float, limit: int | None = 4000) -> list[float]:
         """返回 [t0, t1] 区间内所有 1/divisor 拍网格线的时间。"""
         if divisor <= 0 or t1 <= t0:
             return []
@@ -116,14 +126,13 @@ class TimeMap:
         b1 = self.beat(t1)
         i0 = int(-(-b0 // step))  # ceil
         i1 = int(b1 // step)
-        if i1 - i0 > limit:
-            # 太密了就按整数倍稀疏掉
-            mult = int((i1 - i0) / limit) + 1
-            i0 = int(-(-i0 // mult)) * mult
-        out = []
-        for i in range(i0, i1 + 1):
-            out.append(self.ms(i * step))
-        return out
+        stride = 1
+        if limit is not None:
+            if limit <= 0:
+                return []
+            stride = max(1, (i1 - i0 + limit) // limit)
+            i0 = -(-i0 // stride) * stride
+        return [self.ms(i * step) for i in range(i0, i1 + 1, stride)]
 
     def beat_index_at(self, t_ms: float) -> int:
         return int(self.beat(t_ms) // 1)

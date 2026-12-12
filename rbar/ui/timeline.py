@@ -110,6 +110,7 @@ class TimelineWidget(QWidget):
     def __init__(self, doc: Doc, parent=None):
         super().__init__(parent)
         self.doc = doc
+        self.shortcuts = {}
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMinimumHeight(BPM_H + RULER_H + ROW_H + WAVE_MIN)
@@ -175,6 +176,13 @@ class TimelineWidget(QWidget):
         self.update()
 
     # ------------------------------------------------------------ 外部接口
+    def reset_interaction(self):
+        self._mode = ""
+        self._anchor = self._hover = self._rubber = self._clip_drag = None
+        self._painted_notes = []
+        self._drag_orig = {}
+        self._snap_guide = None
+
     def set_audio(self, peaks: np.ndarray | None, duration_ms: float) -> None:
         self._peaks = peaks
         self._dur_ms = float(duration_ms)
@@ -912,8 +920,8 @@ class TimelineWidget(QWidget):
         return c
 
     def _note_visible(self, n: Note) -> bool:
-        if not self.doc.project.audio_clips:
-            return True                 # 无音频的示例/旧工程：保留旧行为
+        if not n.clip_id or not self.doc.project.audio_clips:
+            return True  # 替换为较短媒体时，未绑定的原音符仍然可见、可编辑。
         c = self._note_owner(n)
         return c is not None and c.contains_time(n.t, 0.8)
 
@@ -1260,7 +1268,7 @@ class TimelineWidget(QWidget):
             return
         key = rows[row]
         ms = max(0.0, self.snap(self.x_to_ms(pos.x())))
-        self.doc.begin()
+        self._painted_notes = []
         self._paint_row = row
         self._paint_key = key
         self._paint_last = ms
@@ -1307,8 +1315,8 @@ class TimelineWidget(QWidget):
             return
         if chart.find_at(ms, self._paint_row, tol) is not None:
             return
-        chart.add(Note(max(0.0, ms), self._paint_key, self._paint_row,
-                       clip_id=clip.id if clip else ""))
+        note = Note(max(0.0, ms), self._paint_key, self._paint_row, clip_id=clip.id if clip else "")
+        self._painted_notes.append(chart.add(note))
         self._paint_count += 1
 
     def _select_clip(self, clip) -> None:
@@ -1412,6 +1420,7 @@ class TimelineWidget(QWidget):
                 for n, _orig_t in d["notes"].get(c.id, []):
                     n.t = max(0.0, n.t + shift)
             d["last"] = delta
+            self.doc.project.invalidate_clips()
             self.doc.project.chart.sort()
             self.notesChanged.emit()
             self._bg = None
@@ -1505,7 +1514,7 @@ class TimelineWidget(QWidget):
         tail = self._tail_at(pos)
         if tail is not None:
             self._mode = "tail"
-            self.doc.begin()
+            self.doc.begin_notes([tail])
             self._anchor = tail
             self.doc.set_selection([tail])
             return
@@ -1543,7 +1552,7 @@ class TimelineWidget(QWidget):
         elif note not in self.doc.selection:
             self.doc.set_selection([note])
         self._drag_orig = {id(n): (n.t, n.lane, n.dur) for n in self.doc.selection}
-        self.doc.begin()
+        self.doc.begin_notes(self.doc.selection)
         self.update()
 
     def mouseMoveEvent(self, ev) -> None:  # noqa: N802
@@ -1576,7 +1585,6 @@ class TimelineWidget(QWidget):
                 self._paint_add(t)
             self._paint_last = ms
             self.statusMessage.emit(trf("放置音符：已放 {n} 个", n=self._paint_count))
-            self.doc.project.chart.sort()
             self.notesChanged.emit()
             self.update()
             return
@@ -1586,6 +1594,7 @@ class TimelineWidget(QWidget):
         if self._mode == "tail" and self._anchor is not None:
             ms = max(self._anchor.t, self.snap(max(0.0, self.x_to_ms(pos.x()))))
             self._anchor.dur = ms - self._anchor.t
+            self.doc.project.chart.refresh_bounds()
             self.notesChanged.emit()
             self.update()
             return
@@ -1670,7 +1679,8 @@ class TimelineWidget(QWidget):
             self.update()
             return
         if mode == "paint":
-            self.doc.commit("放置音符")
+            self.doc.record_added("放置音符", self._painted_notes)
+            self._painted_notes.clear()
             self.statusMessage.emit(trf("已放置 {n} 个音符", n=self._paint_count))
             self._paint_count = 0
             self.notesChanged.emit()
@@ -1741,6 +1751,10 @@ class TimelineWidget(QWidget):
         self.doc.state.clear_range()
         self.update()
 
+    def _command_text(self, label, command):
+        key = self.shortcuts.get(command)
+        return f"{tr(label)} ({key})" if key else tr(label)
+
     def _open_context_menu(self, pos: QPoint) -> None:
         chart = self.doc.project.chart
         st = self.doc.state
@@ -1789,12 +1803,12 @@ class TimelineWidget(QWidget):
                 sty = self.doc.project.theme.style(key)
                 type_menu.addAction(f"{i + 1}. {sty.name}", lambda k=key: self._set_type(k))
             menu.addSeparator()
-            menu.addAction(tr("量化到网格"), lambda: self._quantize())
-            menu.addAction(tr("复制 (Ctrl+C)"), self._copy)
-            menu.addAction(tr("粘贴到这里 (Ctrl+V)"),
+            menu.addAction(self._command_text("量化到网格", "a_quant"), lambda: self._quantize())
+            menu.addAction(self._command_text("复制", "a_copy"), self._copy)
+            menu.addAction(self._command_text("粘贴到这里", "a_paste"),
                            lambda: self._paste_at(pos))
-            menu.addAction(tr("向后复制一份 (Ctrl+D)"), self.duplicateRequested.emit)
-            menu.addAction(tr("删除 (Del)"), self._delete_selected)
+            menu.addAction(self._command_text("向后复制一份", "a_dup"), self.duplicateRequested.emit)
+            menu.addAction(self._command_text("删除", "delete"), self._delete_selected)
             menu.addSeparator()
             menu.addAction(tr("长条延长一小节"), lambda: self._extend_hold(1))
             menu.addAction(tr("长条缩短一小节"), lambda: self._extend_hold(-1))
@@ -1802,7 +1816,7 @@ class TimelineWidget(QWidget):
             ms = self.snap(max(0.0, self.x_to_ms(pos.x())))
             row = self.row_at(pos.y())
             if has_clip:
-                menu.addAction(tr("粘贴到这里 (Ctrl+V)"), lambda: self._paste_at(pos))
+                menu.addAction(self._command_text("粘贴到这里", "a_paste"), lambda: self._paste_at(pos))
                 menu.addSeparator()
             menu.addAction(tr("在此添加音符"), lambda: self._add_at(ms, row))
             if not st.has_range():
@@ -1834,7 +1848,7 @@ class TimelineWidget(QWidget):
                 n.type = key
                 n.lane = lane
 
-        self.doc.edit("修改类型", fn)
+        self.doc.change_notes("修改类型", fn)
         self.notesChanged.emit()
         self.update()
 
@@ -1843,7 +1857,7 @@ class TimelineWidget(QWidget):
             for n in self.doc.selection:
                 n.t = self.snap(n.t)
 
-        self.doc.edit("量化", fn)
+        self.doc.change_notes("量化", fn)
         self.notesChanged.emit()
         self.update()
 
@@ -1857,7 +1871,7 @@ class TimelineWidget(QWidget):
         if not self.doc.selection:
             return
         sel = list(self.doc.selection)
-        self.doc.edit("删除音符", lambda: self.doc.project.chart.remove_many(sel))
+        self.doc.remove_notes("删除音符", sel)
         self.doc.clear_selection()
         self.notesChanged.emit()
         self.update()
@@ -1880,7 +1894,7 @@ class TimelineWidget(QWidget):
             for n in self.doc.selection:
                 n.dur = max(0.0, n.dur + delta)
 
-        self.doc.edit("调整长条", fn)
+        self.doc.change_notes("调整长条", fn)
         self.notesChanged.emit()
         self.update()
 
@@ -1891,7 +1905,7 @@ class TimelineWidget(QWidget):
             return
         key = self.rows()[row]
         nn = Note(ms, key, row, clip_id=clip.id if clip else "")
-        self.doc.edit("添加音符", lambda: self.doc.project.chart.add(nn))
+        self.doc.add_notes("添加音符", [nn])
         self.doc.set_selection([nn])
         self.notesChanged.emit()
         self.update()

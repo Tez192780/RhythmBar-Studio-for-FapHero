@@ -23,6 +23,8 @@ KEY_COMMANDS: list[tuple[str, str, str]] = [
     ("lane_next",    "下一行",                "W"),
     ("seek_left",    "后退",                  "Left"),
     ("seek_right",   "前进",                  "Right"),
+    ("nudge_left",   "选中音符向左微调",       "Ctrl+Left"),
+    ("nudge_right",  "选中音符向右微调",       "Ctrl+Right"),
     ("note_up",      "选中音符上移一行",       "Up"),
     ("note_down",    "选中音符下移一行",       "Down"),
 ]
@@ -39,7 +41,15 @@ ACTION_COMMANDS: list[tuple[str, str, str]] = [
     ("a_redo",       "重做（菜单项）",          "Ctrl+Y"),
     ("a_export",     "导出视频",              "Ctrl+E"),
     ("a_still",      "导出当前帧 PNG",         "Ctrl+Shift+E"),
-    ("a_quit",       "退出",                  "Ctrl+Q"),
+    ("a_selall",     "全选音符",              "Ctrl+A"),
+    ("a_copy",       "复制音符",              "Ctrl+C"),
+    ("a_paste",      "粘贴音符",              "Ctrl+V"),
+    ("a_dup",        "向后复制一份",          "Ctrl+D"),
+    ("a_quant",      "量化到网格",            "Ctrl+Q"),
+    ("a_mirror",     "镜像选中区间",          "Ctrl+M"),
+    ("a_zin",        "放大",                  "Ctrl+="),
+    ("a_zout",       "缩小",                  "Ctrl+-"),
+    ("a_quit",       "退出",                  ""),
     ("a_fit",        "缩放适应",              "Ctrl+0"),
     ("a_check",      "检查更新",              "Ctrl+U"),
 ]
@@ -94,7 +104,11 @@ def event_key_spec(ev) -> str:
         mods.append("Meta")
 
     k = int(ev.key())
-    if k in _KEY_NAMES:
+    if 32 < k < 127 and k != ord("+"):
+        name = chr(k).upper()
+    elif int(Qt.Key_F1) <= k <= int(Qt.Key_F35):
+        name = f"F{k - int(Qt.Key_F1) + 1}"
+    elif k in _KEY_NAMES:
         name = _KEY_NAMES[k]
     else:
         text = ev.text()
@@ -143,12 +157,12 @@ def resolve(overrides: dict | None) -> dict[str, str]:
     """合并用户覆盖与默认值，返回 {命令 id: 按键字符串}。"""
     out = dict(DEFAULTS)
     for cid, spec in (overrides or {}).items():
-        if cid in out and isinstance(spec, str) and spec.strip():
+        if cid in out and isinstance(spec, str):
             out[cid] = spec.strip()
     return out
 
 
-def build_lookup(mapping: dict[str, str]) -> dict[tuple, str]:
+def build_lookup(mapping: dict[str, str]) -> dict[str, str]:
     """{按键字符串: 命令 id}，用于 keyPressEvent 分发。"""
     return {spec: cid for cid, spec in mapping.items() if spec}
 

@@ -247,7 +247,7 @@ class RefFrameWidget(QWidget):
         self.playing = False
         self.setMinimumWidth(180)
         self.setMinimumHeight(110)
-        self._precise: dict[int, tuple[QImage, object]] = {}
+        self._precise: dict[tuple, tuple[QImage, object]] = {}
         self._last_precise_key = -1
         self._busy = False
         self._task = None
@@ -259,6 +259,11 @@ class RefFrameWidget(QWidget):
     def set_clips(self, items, ffmpeg: str = "") -> None:
         self.clips = list(items or [])
         self.ffmpeg = ffmpeg or self.ffmpeg
+        self._timer.stop()
+        if self._task is not None:
+            self._task.cancel()
+            self._task = None
+        self._busy = False
         self._precise.clear()
         self._last_precise_key = -1
         if not self.playing and self.clips:
@@ -267,13 +272,7 @@ class RefFrameWidget(QWidget):
 
     def set_filmstrip(self, film, ffmpeg: str = "") -> None:
         self.film = film
-        self.clips = [] if film is None else [(film, film)]
-        self.ffmpeg = ffmpeg or self.ffmpeg
-        self._precise.clear()
-        self._last_precise_key = -1
-        if not self.playing and self.clips:
-            self._timer.start()
-        self.update()
+        self.set_clips([] if film is None else [(film, film)], ffmpeg)
 
     def _active(self):
         """当前时间落在哪一段视频里 → (片段, 胶片, 源内时间ms)。"""
@@ -282,8 +281,9 @@ class RefFrameWidget(QWidget):
             if fs is None or not getattr(fs, "count", 0):
                 continue
             dur = getattr(clip, "duration_ms", 0.0) or 0.0
-            if clip.offset_ms <= self.t_ms <= clip.offset_ms + max(dur, float(fs.times[-1])):
-                return clip, fs, self.t_ms - clip.offset_ms + getattr(clip, "src_start_ms", 0.0)
+            offset = getattr(clip, "offset_ms", 0.0)
+            if offset <= self.t_ms < offset + (dur or float(fs.times[-1]) + fs.step_ms):
+                return clip, fs, self.t_ms - offset + getattr(clip, "src_start_ms", 0.0)
         return None, None, 0.0
 
     def set_playhead(self, ms: float, playing: bool) -> None:
@@ -293,12 +293,8 @@ class RefFrameWidget(QWidget):
             self._timer.stop()
             self._last_precise_key = -1
         else:
-            # key 步长与胶片条实际步长对齐；无胶片时退化到 83ms（≈12fps）
-            _clip, fs, _src = self._active()
-            step = int(fs.step_ms) if (fs is not None and getattr(fs, "step_ms", 0) > 0) else 83
-            key = int(self.t_ms // step)
-            # 只有位置真的换了格子才重启计时器；主窗口每 16ms 调一次 set_playhead，
-            # 无脑 start() 会让 320ms 单次定时器永远不触发。
+            _, fs, src = self._active()
+            key = (fs.path, int(src // 40)) if fs else None
             if key != self._last_precise_key:
                 self._last_precise_key = key
                 self._timer.start()
@@ -309,16 +305,16 @@ class RefFrameWidget(QWidget):
         _clip, fs, src_ms = self._active()
         if fs is None or self.playing or self._busy:
             return
-        key = int(self.t_ms // 40)
+        key = (fs.path, int(src_ms // 40))
         if key in self._precise:
             return
         from ..tasks import Task
         from ..video import decode_frame
 
-        path = fs.path
+        path, ffmpeg = fs.path, self.ffmpeg
 
         def work():
-            arr, w, h = decode_frame(path, src_ms, None, 270, self.ffmpeg)
+            arr, w, h = decode_frame(path, src_ms, None, 270, ffmpeg)
             import numpy as np
 
             a = np.ascontiguousarray(arr)
@@ -328,11 +324,14 @@ class RefFrameWidget(QWidget):
         self._busy = True
         self._task = Task(work, parent=self)
         self._task.done.connect(lambda res, k=key: self._precise_done(k, res))
-        self._task.failed.connect(lambda _m: self._precise_fail())
+        self._task.failed.connect(lambda _m, k=key: self._precise_fail(k))
         self._task.start()
 
-    def _precise_done(self, key: int, res) -> None:
+    def _precise_done(self, key: tuple, res) -> None:
         self._busy = False
+        self._task = None
+        if not self.playing and self._last_precise_key != key:
+            self._timer.start()
         img, _ = res
         self._precise[key] = (img, None)
         if len(self._precise) > 40:
@@ -340,8 +339,11 @@ class RefFrameWidget(QWidget):
                 self._precise.pop(k, None)
         self.update()
 
-    def _precise_fail(self) -> None:
+    def _precise_fail(self, key) -> None:
+        self._task = None
         self._busy = False
+        if not self.playing and self._last_precise_key != key:
+            self._timer.start()
 
     # ---------------------------------------------------------------- 绘制
     def paintEvent(self, ev) -> None:  # noqa: N802
@@ -353,8 +355,8 @@ class RefFrameWidget(QWidget):
         p.drawText(QRectF(6, 2, self.width() - 12, 14), Qt.AlignLeft | Qt.AlignVCenter,
                    tr("参考视频") + (tr("（取帧中…）") if self._busy else ""))
         img = None
-        key = int(self.t_ms // 40)
         clip, fs, src_ms = self._active()
+        key = (fs.path, int(src_ms // 40)) if fs else None
         if key in self._precise:
             img = self._precise[key][0]
         elif fs is not None and fs.count:
@@ -373,7 +375,7 @@ class RefFrameWidget(QWidget):
             p.setBrush(Qt.NoBrush)
             p.drawRect(r)
         p.setPen(QColor("#8b949e"))
-        name = clip.label if clip is not None else ""
+        name = getattr(clip, "label", "")
         p.drawText(QRectF(6, self.height() - 16, self.width() - 12, 14),
                    Qt.AlignLeft | Qt.AlignVCenter,
                    f"{self.t_ms / 1000.0:8.3f}s" + (f"  {name}" if name else ""))

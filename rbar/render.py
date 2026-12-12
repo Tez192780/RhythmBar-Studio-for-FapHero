@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import os
+from bisect import bisect_right
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
@@ -19,7 +20,7 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
-    QPixmap,
+    QImage,
     QPolygonF,
     QRadialGradient,
 )
@@ -136,13 +137,15 @@ def shape_radius(r: float, shape: str) -> float:
 class BarRenderer:
     def __init__(self, project: Project):
         self.p = project
+        self._stat_source = None
+        self._stat_order = []
         self._plate_key: tuple | None = None
         self._plate_pm = None
         self._style_cache: dict = {}      # 键：音符类型/残影类型 + 描边宽度
         self._style_sig: tuple | None = None
-        self._image_cache: dict[tuple[str, float], QPixmap | None] = {}
+        self._image_cache: dict[tuple[str, float], QImage | None] = {}
 
-    def _pixmap(self, path: str) -> QPixmap | None:
+    def _pixmap(self, path: str) -> QImage | None:
         """加载并缓存用户皮肤图；支持文件路径和 data URI（工程文件嵌入的 base64）。
         文件缺失或解码失败时返回 None，调用方回退到形状渲染。
         """
@@ -150,14 +153,14 @@ class BarRenderer:
             return None
         if path.startswith("data:"):
             # data URI：格式 "data:<mime>;base64,<data>"
-            key = (path[:64], len(path))   # 用前缀+长度做缓存键，避免对全文做哈希
+            key = (path, 0.0)  # 同尺寸皮肤可能有相同的 PNG 头和长度
             if key in self._image_cache:
                 return self._image_cache[key]
             try:
                 _header, b64 = path.split(",", 1)
                 import base64
                 raw = base64.b64decode(b64)
-                pm = QPixmap()
+                pm = QImage()
                 pm.loadFromData(raw)
                 if pm.isNull():
                     pm = None
@@ -173,13 +176,13 @@ class BarRenderer:
         key = (ap, mtime)
         if key in self._image_cache:
             return self._image_cache[key]
-        pm = QPixmap(ap)
+        pm = QImage(ap)
         if pm.isNull():
             pm = None
         self._image_cache[key] = pm
         return pm
 
-    def _image_rect(self, x: float, y: float, box: float, pm: QPixmap) -> QRectF:
+    def _image_rect(self, x: float, y: float, box: float, pm: QImage) -> QRectF:
         """在 box×box 的框内按原始比例居中放置图片。"""
         iw, ih = max(1, pm.width()), max(1, pm.height())
         scale = min(box / iw, box / ih)
@@ -273,7 +276,8 @@ class BarRenderer:
             p.fillRect(rect, Qt.transparent)
             p.setCompositionMode(QPainter.CompositionMode_SourceOver)
         # 画面震动：清屏之后再位移，保证边缘不会留下未擦除的残像
-        sx, sy = self._shake_offset(t_ms)
+        effects = self._active_effects(t_ms)
+        sx, sy = self._shake_offset(t_ms, effects)
         if sx or sy:
             p.translate(sx * w, sy * h)
         if self.th.plate.mode == "plate":
@@ -321,7 +325,7 @@ class BarRenderer:
             p.setOpacity(1.0)
         self._draw_judge_layers(p, w, h, t_ms, post)
         self._draw_overlays(p, w, h, t_ms)
-        self._draw_effects(p, w, h, t_ms)
+        self._draw_effects(p, w, h, t_ms, effects)
 
     # ------------------------------------------------------------ 判定区分段
     def judge_segments(self) -> list:
@@ -498,44 +502,45 @@ class BarRenderer:
 
     # ------------------------------------------------------------ 统计分段
     def stat_segments(self) -> list:
-        segs = list(getattr(self.rs, "stat_segments", None) or [])
-        return sorted(segs, key=lambda s: float(getattr(s, "start_ms", 0.0)))
+        segs = self.rs.stat_segments
+        # 编辑器切分、载入、撤销会替换列表，删除则会改变长度。
+        if self._stat_source is not segs or len(segs) != len(self._stat_order):
+            self._stat_source = segs
+            self._stat_order = sorted(segs, key=lambda s: s.start_ms)
+            self._stat_starts = [seg.start_ms for seg in self._stat_order]
+            self._stat_overlap = any(a.end_ms <= a.start_ms or a.end_ms > b.start_ms
+                                     for a, b in zip(self._stat_order, self._stat_order[1:]))
+        return self._stat_order
 
     def stat_segment_at(self, t_ms: float) -> tuple[int, object | None]:
-        """返回 (段序号 0 起, 段对象)；不在任何段里返回 (-1, None)。"""
-        for i, seg in enumerate(self.stat_segments()):
-            st = float(getattr(seg, "start_ms", 0.0))
-            en = float(getattr(seg, "end_ms", 0.0))
-            if float(t_ms) >= st and (en <= st or float(t_ms) < en):
-                return i, seg
+        segs = self.stat_segments()
+        i = bisect_right(self._stat_starts, t_ms) - 1
+        # 旧工程中若分段重叠，仍以最早的匹配项为准。
+        for j in range(0 if self._stat_overlap else max(0, i), i + 1):
+            seg = segs[j]
+            if seg.end_ms <= seg.start_ms or t_ms < seg.end_ms:
+                return j, seg
         return -1, None
 
     def _duration_ms(self) -> float:
         end = max(self.p.media_end_ms(), float(self.p.audio_duration_ms or 0.0))
-        notes = self.p.chart.notes
-        if notes:
-            end = max(end, max(n.end for n in notes))
+        end = max(end, self.p.chart.last_end)
         return max(1.0, end)
 
     def stats(self, t_ms: float) -> dict:
         """统计口径集中在这里，计数显示与进度条共用。"""
         chart = self.p.chart
-        times = [n.t for n in chart.notes]
-        total_passed = sum(1 for x in times if x <= t_ms)
-        total_all = len(times)
+        total_passed = chart.count_before(t_ms)
+        total_all = len(chart)
         idx, seg = self.stat_segment_at(t_ms)
         duration = self._duration_ms()
         if seg is not None:
             st = float(getattr(seg, "start_ms", 0.0))
             en = float(getattr(seg, "end_ms", 0.0))
+            seg_all = chart.count_range(st, en if en > st else None)
+            seg_passed = total_passed - chart.count_range(float("-inf"), st)
             if en <= st:
-                # 开放式段落（到结尾）：不设上界，否则最后一颗音符会被排除
-                seg_all = sum(1 for x in times if st <= x)
-                seg_passed = sum(1 for x in times if st <= x <= t_ms)
                 en = duration
-            else:
-                seg_all = sum(1 for x in times if st <= x < en)
-                seg_passed = sum(1 for x in times if st <= x <= t_ms and x < en)
             seg_elapsed = max(0.0, float(t_ms) - st)
             seg_span = max(1.0, en - st)
         else:
@@ -556,9 +561,9 @@ class BarRenderer:
             "duration": duration,
         }
 
-    def _count_text(self, t_ms: float) -> str:
+    def _count_text(self, t_ms: float, info=None) -> str:
         rs = self.rs
-        info = self.stats(t_ms)
+        info = info or self.stats(t_ms)
         label = str(getattr(rs, "beat_counter_label", "BEAT") or "").strip() or "BEAT"
         display = str(getattr(rs, "beat_counter_display", "total") or "total")
         if display == "segment":
@@ -581,11 +586,11 @@ class BarRenderer:
             body = f"Phase {phase}    {body}"
         return body
 
-    def _draw_progress(self, p: QPainter, w: float, h: float, t_ms: float) -> None:
+    def _draw_progress(self, p: QPainter, w: float, h: float, t_ms: float, info=None) -> None:
         rs = self.rs
         if not getattr(rs, "progress_bar", False):
             return
-        info = self.stats(t_ms)
+        info = info or self.stats(t_ms)
         mode = str(getattr(rs, "progress_mode", "beats") or "beats")
         if mode == "time":
             frac = info["now"] / info["duration"]
@@ -646,8 +651,10 @@ class BarRenderer:
             p.setPen(qc(str(getattr(rs, "watermark_color", "#ffffff")),
                         max(0.0, min(1.0, float(getattr(rs, "watermark_alpha", 0.55))))))
             p.drawText(rect, flags, text)
+        info = None
         if getattr(rs, "beat_counter", False):
-            body = self._count_text(t_ms)
+            info = self.stats(t_ms)
+            body = self._count_text(t_ms, info)
             size = max(1.0, float(getattr(rs, "beat_counter_size", 0.14)) * self.content_h(h))
             font = self._corner_font(size, bold=True)
             p.setFont(font)
@@ -663,13 +670,13 @@ class BarRenderer:
             x0 = cx - tw if fx >= 0.5 else cx
             baseline = cy + (fm.ascent() - fm.descent()) * 0.5
             p.drawText(QPointF(x0, baseline), body)
-        self._draw_progress(p, w, h, t_ms)
+        self._draw_progress(p, w, h, t_ms, info)
 
     # ----------------------------------------------------------------- 特效
     def _active_effects(self, t_ms: float):
         """当前时刻正在播放的特效：[(cue, spec, u)]，u 是 0..1 的进度。"""
         out = []
-        for cue in getattr(self.p, "effects", None) or []:
+        for cue in self.p.visible_effects(t_ms):
             dt = float(t_ms) - float(cue.t)
             if dt < 0:
                 continue
@@ -679,10 +686,10 @@ class BarRenderer:
                     out.append((cue, spec, max(0.0, min(1.0, dt / dur))))
         return out
 
-    def _shake_offset(self, t_ms: float) -> tuple[float, float]:
+    def _shake_offset(self, t_ms: float, effects=None) -> tuple[float, float]:
         """画面震动的整体位移；多条震动叠加。"""
         dx = dy = 0.0
-        for _cue, spec, u in self._active_effects(t_ms):
+        for _cue, spec, u in (self._active_effects(t_ms) if effects is None else effects):
             if getattr(spec, "kind", "") != "shake":
                 continue
             amp = max(0.0, min(2.0, float(getattr(spec, "intensity", 1.0))))
@@ -692,9 +699,10 @@ class BarRenderer:
             dy += math.cos(phase * 1.7) * 0.020 * amp * env
         return dx, dy
 
-    def _draw_effects(self, p: QPainter, w: float, h: float, t_ms: float) -> None:
+    def _draw_effects(self, p: QPainter, w: float, h: float, t_ms: float, effects=None) -> None:
         """把当前时刻的特效画在整条带之上。"""
-        effects = self._active_effects(t_ms)
+        if effects is None:
+            effects = self._active_effects(t_ms)
         if not effects:
             return
         jx = self.judge_x(w)
@@ -791,11 +799,10 @@ class BarRenderer:
         )
         if key == self._plate_key and self._plate_pm is not None:
             return self._plate_pm
-        from PySide6.QtGui import QPixmap
 
         pw = max(1, int(math.ceil(w * dpr)))
         ph = max(1, int(math.ceil(h * dpr)))
-        pm = QPixmap(pw, ph)
+        pm = QImage(pw, ph, QImage.Format_ARGB32_Premultiplied)
         pm.setDevicePixelRatio(dpr)
         pm.fill(Qt.transparent)
         p = QPainter(pm)
@@ -811,7 +818,7 @@ class BarRenderer:
             dpr = float(p.device().devicePixelRatio())
         except Exception:
             dpr = 1.0
-        p.drawPixmap(0, 0, self._plate_pixmap(w, h, max(0.5, dpr)))
+        p.drawImage(0, 0, self._plate_pixmap(w, h, max(0.5, dpr)))
 
     def _paint_plate(self, p: QPainter, w: float, h: float) -> None:
         pl: PlateStyle = self.th.plate
@@ -1378,7 +1385,7 @@ class BarRenderer:
         if pm is not None:
             p.save()
             p.setOpacity(idle_alpha)
-            p.drawPixmap(self._image_rect(jx, y, rr * 2.0, pm),
+            p.drawImage(self._image_rect(jx, y, rr * 2.0, pm),
                          pm, QRectF(pm.rect()))
             p.restore()
         else:
@@ -1651,7 +1658,7 @@ class BarRenderer:
         if pm is not None:
             p.save()
             p.setOpacity(max(0.0, min(1.0, alpha)))
-            p.drawPixmap(self._image_rect(x, y, rr * 2.0, pm),
+            p.drawImage(self._image_rect(x, y, rr * 2.0, pm),
                          pm, QRectF(pm.rect()))
             p.restore()
             if abs(angle) > 0.01:

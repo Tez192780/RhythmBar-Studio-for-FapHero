@@ -74,6 +74,12 @@ def main() -> int:
         p.rb_files.setChecked(True)
         p._update_source_label()
         p.score_current()
+        from PySide6.QtTest import QTest
+        for _ in range(3000):
+            if not p._busy:
+                break
+            QTest.qWait(10)
+        check("批量任务已结束", not p._busy)
         table = p.txt.toPlainText()
         check("批量评分出对比表", table.count("\n") >= 4 and "R60" in table)
         check("三项都算出来了", len(p._last_rows) == 3, str(len(p._last_rows)))

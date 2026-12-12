@@ -16,6 +16,7 @@ import numpy as np
 from PySide6.QtGui import QImage
 
 from .audio import FFMPEG_NAME, find_ffmpeg, find_ffprobe
+from .tasks import PipeWatch
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -39,7 +40,7 @@ def probe_video(path: str, ffprobe: str = "") -> VideoInfo:
             [fp, "-v", "error", "-select_streams", "v:0", "-show_entries",
              "stream=width,height,r_frame_rate,duration", "-show_entries", "format=duration",
              "-of", "json", path],
-            capture_output=True, creationflags=CREATE_NO_WINDOW,
+            capture_output=True, timeout=20, creationflags=CREATE_NO_WINDOW,
         ).stdout.decode("utf-8", "ignore")
         d = json.loads(out or "{}")
         st = (d.get("streams") or [{}])[0]
@@ -66,7 +67,7 @@ def probe_audio_stream(path: str, ffprobe: str = "") -> dict:
         out = subprocess.run(
             [fp, "-v", "error", "-select_streams", "a:0", "-show_entries",
              "stream=codec_name,channels,sample_rate", "-of", "json", path],
-            capture_output=True, creationflags=CREATE_NO_WINDOW,
+            capture_output=True, timeout=20, creationflags=CREATE_NO_WINDOW,
         ).stdout.decode("utf-8", "ignore")
         d = json.loads(out or "{}")
         st = (d.get("streams") or [{}])[0] if d.get("streams") else {}
@@ -165,13 +166,13 @@ def extract_filmstrip(
         ff, "-v", "error", "-nostdin", "-i", path,
         "-an", "-sn",
         "-vf", f"fps={1.0 / step_s:.6f},scale={tw}:{th}",
-        "-f", "rawvideo", "-pix_fmt", "rgba", "-",
+        "-frames:v", str(n_want), "-f", "rawvideo", "-pix_fmt", "rgba", "-",
     ]
+    frames = np.empty((n_want, th, tw, 4), dtype=np.uint8)
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             creationflags=CREATE_NO_WINDOW)
     assert proc.stdout is not None and proc.stderr is not None
     frame_bytes = tw * th * 4
-    chunks: list[bytes] = []
     n = 0
 
     def _drain(pipe) -> None:
@@ -184,35 +185,34 @@ def extract_filmstrip(
 
     drain = threading.Thread(target=_drain, args=(proc.stderr,), daemon=True)
     drain.start()
+    watch = PipeWatch(proc, is_cancelled)
     try:
-        while True:
+        while n < n_want:
             if is_cancelled is not None and is_cancelled():
                 proc.kill()
                 break
-            buf = proc.stdout.read(frame_bytes)
-            if not buf or len(buf) < frame_bytes:
+            if proc.stdout.readinto(frames[n]) != frame_bytes:
                 break
-            chunks.append(buf)
+            watch.touch()
             n += 1
             if progress is not None and n % 4 == 0:
                 progress(n, n_want)
+        code = proc.wait(timeout=30)
     finally:
-        try:
+        watch.close()
+        if proc.poll() is None:
             proc.kill()
-        except Exception:
-            pass
-        try:
-            proc.stdout.close()
-            proc.stderr.close()
-        except Exception:
-            pass
+        proc.wait()
         drain.join(timeout=1.0)
+        proc.stdout.close()
+        proc.stderr.close()
     if is_cancelled is not None and is_cancelled():
         raise RuntimeError("已取消")
-    if not chunks:
+    if watch.timed_out:
+        raise TimeoutError("视频抽帧超时")
+    if not n or code:
         raise RuntimeError("这个视频抽不出画面（格式不支持？）")
-    data = b"".join(chunks)
-    frames = np.frombuffer(data, dtype=np.uint8).reshape(-1, th, tw, 4).copy()
+    frames = frames[:n]
     times = (np.arange(frames.shape[0], dtype=np.float32)) * step_s * 1000.0
     return Filmstrip(path, times, frames, info.width, info.height, step_s * 1000.0)
 
@@ -238,7 +238,7 @@ def decode_frame(path: str, t_ms: float, info: VideoInfo | None = None,
         "-vf", f"scale={tw}:{th}",
         "-f", "rawvideo", "-pix_fmt", "rgba", "-",
     ]
-    out = subprocess.run(cmd, capture_output=True, creationflags=CREATE_NO_WINDOW).stdout
+    out = subprocess.run(cmd, capture_output=True, timeout=20, creationflags=CREATE_NO_WINDOW).stdout
     need = tw * th * 4
     if len(out) < need:
         raise RuntimeError("取帧失败")

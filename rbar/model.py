@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 import uuid
-from bisect import bisect_left, bisect_right, insort as _bisect_insort
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, asdict, field
 
+from .storage import write_json
 from .theme import Theme
 from .timing import BpmSegment, TimeMap
 
@@ -28,6 +30,10 @@ class Note:
     @property
     def end(self) -> float:
         return self.t + self.dur
+
+    def values(self) -> tuple:
+        # History keeps exact values, unlike the rounded project file format.
+        return self.t, self.type, self.lane, self.dur, self.side, self.clip_id
 
     def to_dict(self) -> dict:
         d = {"t": round(float(self.t), 4), "type": self.type, "lane": int(self.lane)}
@@ -57,24 +63,31 @@ class Chart:
         self.timemap = timemap or TimeMap()
         self.notes: list[Note] = []
         self._times: list[float] = []
+        self.last_end = 0.0
         self.max_dur: float = 0.0        # 缓存：渲染时判断可见区间用
 
     # ------------------------------------------------------------- 增删改查
     def sort(self) -> None:
         self.notes.sort(key=lambda n: (n.t, n.lane))
+        self.reindex()
+
+    def reindex(self) -> None:
+        """Rebuild derived data when the caller already guarantees sorted order."""
         self._times = [n.t for n in self.notes]
-        md = 0.0
-        for n in self.notes:
-            if n.dur > md:
-                md = n.dur
-        self.max_dur = md
+        self.refresh_bounds()
+
+    def refresh_bounds(self) -> None:
+        self.max_dur = max((n.dur for n in self.notes), default=0.0)
+        self.last_end = max((n.t + n.dur for n in self.notes), default=0.0)
+
+    def count_range(self, start: float, end: float | None = None) -> int:
+        """半开区间 [start, end)，开放尾段包括最后一颗音符。"""
+        right = len(self.notes) if end is None else bisect_left(self._times, end)
+        return max(0, right - bisect_left(self._times, start))
 
     def add(self, note: Note) -> Note:
-        # 用有序插入替代每次全排序，单次插入 O(n) 而非 O(n log n)
-        # 按 (t, lane) 有序插入 notes，同步维护 _times
-        keys = [(n.t, n.lane) for n in self.notes]
-        key = (note.t, note.lane)
-        idx = bisect_left(keys, key)
+        idx = bisect_left(self.notes, (note.t, note.lane), key=lambda n: (n.t, n.lane))
+        self.last_end = max(self.last_end, note.end) if self.notes else note.end
         self.notes.insert(idx, note)
         self._times.insert(idx, note.t)
         if note.dur > self.max_dur:
@@ -86,15 +99,15 @@ class Chart:
         self.sort()
 
     def remove_many(self, notes: list[Note] | set[Note]) -> int:
-        remove = set(id(n) for n in notes)
+        remove = set(notes)
         before = len(self.notes)
-        self.notes = [n for n in self.notes if id(n) not in remove]
-        self.sort()
+        self.notes = [n for n in self.notes if n not in remove]
+        self.reindex()
         return before - len(self.notes)
 
     def index_of(self, note: Note) -> int:
-        for i, n in enumerate(self.notes):
-            if n is note:
+        for i in range(bisect_left(self._times, note.t), bisect_right(self._times, note.t)):
+            if self.notes[i] is note:
                 return i
         return -1
 
@@ -124,9 +137,7 @@ class Chart:
     def bounds(self) -> tuple[float, float]:
         if not self.notes:
             return (self.timemap.start_ms(), self.timemap.start_ms() + 4000.0)
-        lo = min(n.t for n in self.notes)
-        hi = max(n.end for n in self.notes)
-        return (lo, hi)
+        return self.notes[0].t, self.last_end
 
     def __len__(self) -> int:
         return len(self.notes)
@@ -490,31 +501,66 @@ class Project:
         self.clips: list[MediaClip] = []
         self.audio_duration_ms: float = 0.0
         self.path: str = ""
+        self._clip_cache_key = None
+        self._effect_key = None
 
     # --------------------------------------------------------- 特效辅助
     def sort_effects(self) -> None:
         self.effects.sort(key=lambda c: float(c.t))
+        self._effect_key = None
+
+    def invalidate_effects(self) -> None:
+        self._effect_key = None
+
+    def visible_effects(self, t_ms: float):
+        key = (id(self.effects), len(self.effects))
+        if self._effect_key != key:
+            self._effect_order = sorted(self.effects, key=lambda c: c.t)
+            self._effect_times = [c.t for c in self._effect_order]
+            self._effect_span = max((c.dur_ms for c in self.effects), default=0.0)
+            self._effect_key = key
+        lo = bisect_left(self._effect_times, t_ms - self._effect_span)
+        hi = bisect_right(self._effect_times, t_ms)
+        return self._effect_order[lo:hi]
 
     def effect_cues_at(self, t_ms: float, pad: float = 0.0) -> list[EffectCue]:
         return [c for c in self.effects
                 if c.t - pad <= float(t_ms) < c.t + c.dur_ms + pad]
 
     # --------------------------------------------------------- 片段辅助
+    def invalidate_clips(self) -> None:
+        """片段就地移动、调整长度或更换 ID 后调用。"""
+        self._clip_cache_key = None
+
+    def _index_clips(self) -> None:
+        key = (id(self.clips), len(self.clips))
+        if key == self._clip_cache_key:
+            return
+        ordered = sorted(self.clips, key=lambda c: (c.offset_ms, c.id))
+        self._audio = [c for c in ordered if c.kind == "audio"]
+        self._video = [c for c in ordered if c.kind == "video"]
+        self._by_id = {c.id: c for c in ordered}
+        self._media_end = max((c.end_ms() for c in ordered), default=0.0)
+        self._clip_cache_key = key
+
+    def sync_media_paths(self) -> None:
+        self.invalidate_clips()
+        self.audio_path = self.audio_clips[0].path if self.audio_clips else ""
+        self.video_path = self.video_clips[0].path if self.video_clips else ""
+
     @property
     def audio_clips(self) -> list[MediaClip]:
-        return sorted((c for c in self.clips if c.kind == "audio"),
-                      key=lambda c: (c.offset_ms, c.id))
+        self._index_clips()
+        return self._audio
 
     @property
     def video_clips(self) -> list[MediaClip]:
-        return sorted((c for c in self.clips if c.kind == "video"),
-                      key=lambda c: (c.offset_ms, c.id))
+        self._index_clips()
+        return self._video
 
     def clip_by_id(self, clip_id: str) -> MediaClip | None:
-        for c in self.clips:
-            if c.id == clip_id:
-                return c
-        return None
+        self._index_clips()
+        return self._by_id.get(clip_id)
 
     def clip_at(self, ms: float, kind: str = "audio") -> MediaClip | None:
         for c in self.clips:
@@ -564,7 +610,8 @@ class Project:
         return max((c.end_ms() for c in self.video_clips), default=0.0)
 
     def media_end_ms(self) -> float:
-        return max(self.audio_end_ms(), self.video_end_ms(), 0.0)
+        self._index_clips()
+        return max(0.0, self._media_end)
 
     # ------------------------------------------------------------- 序列化
     def to_dict(self) -> dict:
@@ -583,12 +630,31 @@ class Project:
 
     def load_dict(self, d: dict) -> None:
         """就地更新（保持 chart 对象身份不变，撤销/重做后旧引用依然有效）。"""
-        old_version = int(d.get("version", 1) or 1)
-        chart = Chart.from_dict(d.get("chart", {}))
+        if not isinstance(d, dict) or d.get("app") not in (None, "rbar") or not isinstance(d.get("chart"), dict):
+            raise ValueError("不是有效的节奏条工程")
+        version = d.get("version", 1)
+        if isinstance(version, bool) or not str(version).isdigit():
+            raise ValueError("工程版本格式错误")
+        old_version = int(version)
+        if not 1 <= old_version <= 4:
+            raise ValueError(f"不支持的工程版本：{old_version}")
+        for field in ("theme", "render", "export"):
+            if not isinstance(d.get(field, {}), dict):
+                raise ValueError(f"工程字段格式错误：{field}")
+        for obj, field in ((d, "clips"), (d, "effects"), (d["chart"], "notes")):
+            values = obj.get(field, [])
+            if not isinstance(values, list) or not all(isinstance(x, dict) for x in values):
+                raise ValueError(f"工程字段格式错误：{field}")
+        for field in ("audio_path", "video_path"):
+            if not isinstance(d.get(field, ""), str):
+                raise ValueError(f"工程路径格式错误：{field}")
+        chart = Chart.from_dict(d["chart"])
+        if any(not math.isfinite(n.t) or not math.isfinite(n.dur) or n.dur < 0 for n in chart.notes):
+            raise ValueError("音符时间或长度无效")
         global_tm = chart.timemap
         self.chart.timemap = chart.timemap
         self.chart.notes = chart.notes
-        self.chart.sort()
+        self.chart.reindex()
         self.theme = Theme.from_dict(d.get("theme", {}))
         self.render = RenderSettings.from_dict(d.get("render", {}))
         self.export = ExportSettings.from_dict(d.get("export", {}))
@@ -599,6 +665,12 @@ class Project:
         self.video_path = str(d.get("video_path", ""))
         raw_clips = d.get("clips") or []
         self.clips = [MediaClip.from_dict(x) for x in raw_clips]
+        if len({c.id for c in self.clips}) != len(self.clips):
+            raise ValueError("工程片段标识重复")
+        for clip in self.clips:
+            if (clip.kind not in ("audio", "video") or clip.duration_ms < 0 or clip.src_start_ms < 0
+                    or not all(map(math.isfinite, (clip.offset_ms, clip.src_start_ms, clip.duration_ms)))):
+                raise ValueError("工程片段类型或时间无效")
         if not self.clips:
             # v1 工程只有 audio_path / video_path
             if self.audio_path:
@@ -630,16 +702,13 @@ class Project:
                 segs = [BpmSegment(c.src_start_ms + (s.time_ms - c.offset_ms), s.bpm)
                         for s in global_tm.segments]
                 c.timemap = TimeMap(segs, off)
-        if not any(c.kind == "audio" and c.timemap for c in self.clips):
-            # 旧工程没有音频时仍保留全局 BPM 供界面兜底
-            pass
 
-        # 旧音符没有归属：按包含/最近的音频片段补 clip_id
+        # 仅旧工程补最近片段。当前格式允许保留超出新媒体范围的未绑定音符。
+        self.invalidate_clips()
         for n in self.chart.notes:
-            if not n.clip_id:
-                c = self.nearest_note_clip(n.t)
-                if c is not None:
-                    n.clip_id = c.id
+            if not self.clip_by_id(n.clip_id):
+                c = self.nearest_note_clip(n.t) if old_version < 3 else self.audio_clip_at(n.t)
+                n.clip_id = c.id if c else ""
 
         # 兼容字段
         acs = self.audio_clips
@@ -680,28 +749,7 @@ class Project:
         path = os.path.abspath(path)
         if not path.lower().endswith(PROJECT_EXT):
             path += PROJECT_EXT
-        d = self.to_dict()
-        base = os.path.dirname(path)
-        d["audio_path"] = self._rel(self.audio_path, base)
-        d["video_path"] = self._rel(self.video_path, base)
-        for cd, raw in zip(d["clips"], self.clips):
-            cd["path"] = self._rel(raw.path, base)
-        # 导出输出路径是本机绝对路径，不写进工程文件（换机器会出错）
-        if "export" in d and isinstance(d["export"], dict):
-            d["export"].pop("output", None)
-        # 原子写：先写临时文件再替换，防止写入中断损坏工程文件
-        tmp = path + ".tmp"
-        try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(d, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, path)
-        except Exception:
-            try:
-                if os.path.isfile(tmp):
-                    os.remove(tmp)
-            except OSError:
-                pass
-            raise
+        write_json(path, self._to_save_dict(path))
         if update_path:
             self.path = path
 
@@ -726,27 +774,26 @@ class Project:
 
 # ------------------------------------------------------------------- 撤销栈
 class UndoStack:
-    """整工程快照式撤销（谱面很小，快照最简单可靠）。
-
-    每条记录同时保存「操作前」和「操作后」两份快照：
-    撤销取 before、重做取 after，历史面板再把它们串成一条时间线。
-    这样即使前后两次操作快照的字段范围不同（比如外观 vs 统计分段），
-    回退到的状态也总是当时真正的那份数据。
-    """
+    """局部快照 + 音符增量。每次提交分配独立版本号，截断和分叉不复用保存点。"""
 
     def __init__(self, limit: int = 150):
         self.limit = limit
+        self.revision = self._serial = 0
         self._undo: list[tuple[str, dict, dict]] = []
         self._redo: list[tuple[str, dict, dict]] = []
 
     def clear(self) -> None:
+        self._serial += 1
+        self.revision = self._serial
         self._undo.clear()
         self._redo.clear()
 
     def push(self, label: str, before: dict, after: dict) -> None:
         if before == after:
             return
-        self._undo.append((label, before, after))
+        self._serial += 1
+        self._undo.append((label, dict(before, _rev=self.revision), dict(after, _rev=self._serial)))
+        self.revision = self._serial
         if len(self._undo) > self.limit:
             self._undo.pop(0)
         self._redo.clear()
@@ -768,14 +815,16 @@ class UndoStack:
             return None
         item = self._undo.pop()
         self._redo.append(item)
-        return (item[0], copy.deepcopy(item[1]))
+        self.revision = item[1]["_rev"]
+        return (item[0], item[1])
 
     def redo(self) -> tuple[str, dict] | None:
         if not self._redo:
             return None
         item = self._redo.pop()
         self._undo.append(item)
-        return (item[0], copy.deepcopy(item[2]))
+        self.revision = item[2]["_rev"]
+        return (item[0], item[2])
 
     # ------------------------------------------------------------ 历史面板
     def history(self) -> list[tuple[str, bool]]:
@@ -796,15 +845,18 @@ class UndoStack:
         cur = len(self._undo)
         if index < 0 or index > cur + len(self._redo) or index == cur:
             return None
-        state = None
-        if index < cur:
-            for _ in range(cur - index):
-                state = self.undo()
-                if state is None:
-                    break
+        # 各域取最后经过的状态；增量音符操作不能互相覆盖，必须按顺序重放。
+        move = self.undo if index < cur else self.redo
+        merged = {}
+        patches = []
+        for _ in range(abs(index - cur)):
+            label, state = move()
+            if "notes" in state:
+                patches.clear()
+            patches.extend(state.get("patches", ()))
+            merged.update(state)
+        if patches:
+            merged["patches"] = patches
         else:
-            for _ in range(index - cur):
-                state = self.redo()
-                if state is None:
-                    break
-        return state
+            merged.pop("patches", None)
+        return label, merged

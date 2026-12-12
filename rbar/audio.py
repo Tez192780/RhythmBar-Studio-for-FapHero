@@ -61,7 +61,7 @@ def find_ffprobe(ffmpeg: str = "") -> str:
     return shutil.which("ffprobe") or ""
 
 
-def decode_audio(path: str, sr: int = DEFAULT_SR, ffmpeg: str | None = None) -> tuple[np.ndarray, int]:
+def decode_audio(path: str, sr: int = DEFAULT_SR, ffmpeg: str | None = None, *, is_cancelled=None) -> tuple[np.ndarray, int]:
     """解码成 float32。返回 (samples, sr)，samples 形状 (n,) 单声道或 (n,2) 立体声。"""
     ff = ffmpeg or find_ffmpeg()
     if not ff:
@@ -72,11 +72,27 @@ def decode_audio(path: str, sr: int = DEFAULT_SR, ffmpeg: str | None = None) -> 
         "-f", "f32le", "-acodec", "pcm_f32le", "-ac", "2", "-ar", str(sr), "-",
     ]
     flags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags)
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags) as proc:
+        deadline = time.monotonic() + 1800
+        try:
+            while True:
+                if is_cancelled and is_cancelled():
+                    raise RuntimeError("已取消")
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("音频解码超时")
+                try:
+                    raw, stderr = proc.communicate(timeout=0.5)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
     if proc.returncode != 0:
-        msg = proc.stderr.decode("utf-8", "ignore").strip().splitlines()
+        msg = stderr.decode("utf-8", "ignore").strip().splitlines()
         raise RuntimeError("音频解码失败：" + (msg[-1] if msg else "未知错误"))
-    data = np.frombuffer(proc.stdout, dtype=np.float32)
+    data = np.frombuffer(raw, dtype=np.float32)
     if data.size % 2:
         data = data[:-1]
     return data.reshape(-1, 2), sr
@@ -90,7 +106,7 @@ def audio_duration_ms(path: str, ffprobe: str | None = None) -> float:
         out = subprocess.run(
             [fp, "-v", "error", "-show_entries", "format=duration", "-of",
              "default=nw=1:nk=1", path],
-            capture_output=True, creationflags=0x08000000 if os.name == "nt" else 0,
+            capture_output=True, timeout=20, creationflags=0x08000000 if os.name == "nt" else 0,
         ).stdout.decode("utf-8", "ignore").strip()
         return float(out) * 1000.0
     except Exception:
@@ -104,24 +120,41 @@ def mono_view(samples: np.ndarray) -> np.ndarray:
 
 def peaks(samples: np.ndarray, buckets: int) -> np.ndarray:
     """按桶取绝对值峰值，用于画波形。"""
-    mono = np.abs(mono_view(samples)).astype(np.float32, copy=False)
-    n = mono.size
+    n = len(samples)
     buckets = max(1, int(buckets))
     if n == 0:
         return np.zeros(buckets, dtype=np.float32)
-    if buckets >= n:
-        return mono.copy()
+    buckets = min(n, buckets)
     edges = np.linspace(0, n, buckets + 1).astype(np.int64)
-    edges[-1] = n
-    starts = edges[:-1]
-    np.maximum(starts, 0, out=starts)
-    starts = np.minimum(starts, n - 1)
-    out = np.maximum.reduceat(mono, starts)
-    # 空桶（starts 重复）用 0 兜底
-    empty = np.diff(edges) <= 0
-    if empty.any():
-        out[empty] = 0.0
-    return out.astype(np.float32)
+    out = np.empty(buckets, dtype=np.float32)
+    step = max(1, 262144 * buckets // n)
+    for i in range(0, buckets, step):
+        stop = min(i + step, buckets)
+        data = np.abs(mono_view(samples[edges[i]:edges[stop]]))
+        out[i:stop] = np.maximum.reduceat(data, edges[i:stop] - edges[i])
+    return out
+
+
+def mix_clips(inputs, size, cache, buckets, *, is_cancelled):
+    """Inputs are immutable source slices, never live project/Qt objects."""
+    if not inputs:
+        return None, None, {}
+    _, offset, seg = inputs[0]
+    reuse = len(inputs) == 1 and offset == 0 and len(seg) == size
+    mix = seg if reuse else np.zeros((size, 2), dtype=np.float32)
+    used = {}
+    for key, pos, samples in inputs:
+        if is_cancelled():
+            raise RuntimeError("已取消")
+        if not reuse:
+            start, end = max(0, pos), min(size, pos + len(samples))
+            if end > start:
+                mix[start:end] += samples[start - pos:end - pos]
+        if key not in used:
+            used[key] = cache[key] if key in cache else peaks(samples, 3000)
+    if not reuse:
+        np.clip(mix, -1.0, 1.0, out=mix)
+    return mix, peaks(mix, buckets), used
 
 
 def rms(samples: np.ndarray) -> float:
@@ -420,6 +453,27 @@ class _PCMDevice(QIODevice):
         return self._pos >= self._nbytes
 
 
+def resample_pcm(src, rate, is_cancelled=None, block=131072):
+    """Bound interpolation temporaries to one block, preserving global sample positions."""
+    normal = abs(rate - 1.0) < 1e-6
+    size = len(src) if normal else int(len(src) / rate)
+    pcm = np.empty((size, 2), dtype=np.int16)
+    for start in range(0, size, block):
+        if is_cancelled and is_cancelled():
+            raise RuntimeError("已取消")
+        end = min(size, start + block)
+        if normal:
+            out = src[start:end]
+        else:
+            idx = np.arange(start, end, dtype=np.float64) * rate
+            i0 = idx.astype(np.int64)
+            i1 = np.minimum(i0 + 1, len(src) - 1)
+            frac = (idx - i0)[:, None]
+            out = (src[i0] * (1 - frac) + src[i1] * frac).astype(np.float32)
+        pcm[start:end] = np.clip(out * 32767.0, -32768, 32767)
+    return pcm
+
+
 class AudioEngine(QObject):
     """音频播放：位置精确、可变速、可加节拍器、可校准延迟。
 
@@ -430,7 +484,8 @@ class AudioEngine(QObject):
     stateChanged = Signal(bool)     # 是否正在播放
     finished = Signal()
     # 投给 worker 线程的命令（跨线程自动排队）
-    _cmdPlay = Signal(object, float, float, float, int, float)
+    _cmdPlay = Signal(object, float, float, float, int, float, int)
+    error = Signal(str)
     _cmdStop = Signal()
     _cmdVolume = Signal(float)
 
@@ -441,6 +496,9 @@ class AudioEngine(QObject):
         self.path = ""
         self.duration_ms = 0.0
         self._pcm = np.zeros((0, 2), dtype=np.int16)   # 预渲染（含变速/节拍器）
+        self._play_id = 0
+        self._pcm_task = None
+        self._resume = False
         self._rate = 1.0
         self._metronome = False
         self._beats_ms: list[float] = []
@@ -480,6 +538,10 @@ class AudioEngine(QObject):
         self._rebuild()
 
     def clear(self) -> None:
+        self._play_id += 1
+        if self._pcm_task is not None:
+            self._pcm_task.cancel()
+            self._pcm_task = None
         self.stop()
         self.samples = None
         self.path = ""
@@ -492,39 +554,55 @@ class AudioEngine(QObject):
 
     # ------------------------------------------------------------- 预渲染
     def _resample(self) -> np.ndarray:
-        assert self.samples is not None
-        src = self.samples
-        if abs(self._rate - 1.0) < 1e-6:
-            out = src
-        else:
-            n_out = max(1, int(src.shape[0] / self._rate))
-            idx = np.arange(n_out, dtype=np.float64) * self._rate
-            i0 = np.floor(idx).astype(np.int64)
-            i0 = np.clip(i0, 0, src.shape[0] - 1)
-            i1 = np.clip(i0 + 1, 0, src.shape[0] - 1)
-            frac = (idx - i0)[:, None]
-            out = (src[i0] * (1 - frac) + src[i1] * frac).astype(np.float32)
-        pcm = np.clip(out * 32767.0, -32768, 32767).astype(np.int16)
-        return np.ascontiguousarray(pcm)
+        return resample_pcm(self.samples, self._rate)
 
     def _rebuild(self) -> None:
+        if self._pcm_task is not None:
+            self._pcm_task.cancel()
+            self._pcm_task = None
+        self._pcm = np.empty((0, 2), dtype=np.int16)
         if self.samples is None:
-            self._pcm = np.zeros((0, 2), dtype=np.int16)
             return
-        pcm = self._resample()
-        if self._metronome and self._beats_ms:
-            self._mix_metronome(pcm)
-        self._pcm = pcm
+        from .tasks import Task
+        src, rate, sr = self.samples, self._rate, self.sr
+        beats = tuple(self._beats_ms) if self._metronome else ()
+        if self._playing:
+            self.pause()
+            self._resume = True
 
-    def _mix_metronome(self, pcm: np.ndarray) -> None:
-        sr = self.sr / max(0.01, self._rate)
+        def prepare(is_cancelled):
+            pcm = resample_pcm(src, rate, is_cancelled)
+            if beats and not is_cancelled():
+                AudioEngine._mix_metronome(pcm, sr, rate, beats)
+            return pcm
+
+        def ready(pcm):
+            self._pcm_task = None
+            self._pcm = pcm
+            if self._resume:
+                self._resume = False
+                self.play(self._seek_ms)
+
+        def failed(message):
+            self._pcm_task = None
+            self._resume = False
+            self.error.emit(message)
+
+        self._pcm_task = Task(prepare, parent=self, cancellable=True)
+        self._pcm_task.done.connect(ready)
+        self._pcm_task.failed.connect(failed)
+        self._pcm_task.start()
+
+    @staticmethod
+    def _mix_metronome(pcm, sr, rate, beats) -> None:
+        sr = sr / max(0.01, rate)
         dur = int(sr * 0.012)
         t = np.arange(dur, dtype=np.float32) / sr
         env = np.exp(-t * 320.0).astype(np.float32)
         click_hi = (np.sin(2 * np.pi * 1600.0 * t) * env * 0.5 * 32767).astype(np.int16)
         click_lo = (np.sin(2 * np.pi * 1000.0 * t) * env * 0.34 * 32767).astype(np.int16)
         n = pcm.shape[0]
-        for i, ms in enumerate(self._beats_ms):
+        for i, ms in enumerate(beats):
             pos = int(ms / 1000.0 * sr)
             if pos < 0 or pos >= n:
                 continue
@@ -582,6 +660,10 @@ class AudioEngine(QObject):
 
     # ------------------------------------------------------------- 传输
     @property
+    def play_pending(self) -> bool:
+        return self._resume
+
+    @property
     def playing(self) -> bool:
         return self._playing
 
@@ -592,24 +674,28 @@ class AudioEngine(QObject):
         Windows 音频后端会周期性占用「创建它的那条线程」，放在主线程里
         界面每隔几秒就会被它顶一下（实测 30~180ms），所以必须挪出去。
         """
-        if self._pcm.shape[0] == 0:
-            return
         if start_ms is not None:
             self._seek_ms = max(0.0, min(self.duration_ms, float(start_ms)))
+        if self._pcm.shape[0] == 0:
+            self._resume = self._pcm_task is not None
+            return
         self._playing = True
         self._pos_at = self._seek_ms
         self._pos_clock = time.perf_counter()
+        self._play_id += 1
         self._cmdPlay.emit(self._pcm, float(self._seek_ms), float(self._rate),
-                            float(self.duration_ms), int(self.sr), float(self._volume))
+                            float(self.duration_ms), int(self.sr), float(self._volume), self._play_id)
         self.stateChanged.emit(True)
 
     def pause(self) -> None:
+        self._resume = False
         if not self._playing:
             return
         self._seek_ms = self.position_ms()
         self._stop_playback(emit=True)
 
     def stop(self, emit: bool = True) -> None:
+        self._resume = False
         if not self._playing:
             if emit:
                 pass
@@ -619,6 +705,7 @@ class AudioEngine(QObject):
 
     def _stop_playback(self, emit: bool) -> None:
         self._playing = False
+        self._play_id += 1
         self._cmdStop.emit()
         if emit:
             self.stateChanged.emit(False)
@@ -640,16 +727,22 @@ class AudioEngine(QObject):
         return max(0.0, pos)
 
     # ------------------------------------------------------- worker 回调
-    def _on_worker_tick(self, pos_ms: float, clock: float) -> None:
+    def _on_worker_tick(self, pos_ms: float, clock: float, play_id: int) -> None:
+        if play_id != self._play_id:
+            return
         self._pos_at = float(pos_ms)
         self._pos_clock = float(clock)
 
-    def _on_worker_state(self, playing: bool) -> None:
+    def _on_worker_state(self, playing: bool, play_id: int) -> None:
+        if play_id != self._play_id:
+            return
         if not playing and self._playing:
             self._playing = False
             self.stateChanged.emit(False)
 
-    def _on_worker_finished(self) -> None:
+    def _on_worker_finished(self, play_id: int) -> None:
+        if play_id != self._play_id:
+            return
         self._seek_ms = self.duration_ms
         self._playing = False
         self.stateChanged.emit(False)
@@ -661,6 +754,9 @@ class AudioEngine(QObject):
         坑：QThread 还在跑就被销毁，Qt 会直接 qFatal（Windows 上是 0xC0000409），
         表现是「关窗口时弹崩溃框」。所以退出前一定要 quit + wait。
         """
+        if self._pcm_task is not None:
+            self._pcm_task.cancel()
+            self._pcm_task = None
         th, self._thread = getattr(self, "_thread", None), None
         if th is None:
             return
@@ -697,12 +793,13 @@ def _sink_is_idle(sink) -> bool:
 class _PlaybackWorker(QObject):
     """独立线程里的播放器：只负责把 PCM 喂给 QAudioSink 并回报位置。"""
 
-    tick = Signal(float, float)          # (位置ms, perf_counter)
-    stateChanged = Signal(bool)
-    finished = Signal()
+    tick = Signal(float, float, int)    # 位置、时钟、播放代次
+    stateChanged = Signal(bool, int)
+    finished = Signal(int)
 
     def __init__(self):
         super().__init__()
+        self._play_id = 0
         self._sink = None
         self._device = None
         self._timer = None
@@ -738,10 +835,11 @@ class _PlaybackWorker(QObject):
         self._sink = sink
         return sink
 
-    @Slot(object, float, float, float, int, float)
+    @Slot(object, float, float, float, int, float, int)
     def start_play(self, pcm, seek_ms: float, rate: float, duration_ms: float,
-                   sr: int, volume: float) -> None:
+                   sr: int, volume: float, play_id: int) -> None:
         self._teardown()
+        self._play_id = play_id
         self._pcm = pcm
         self._rate = max(0.01, float(rate))
         self._duration_ms = float(duration_ms)
@@ -761,7 +859,7 @@ class _PlaybackWorker(QObject):
             sink.start(self._device)
         except Exception:
             self._teardown()
-            self.stateChanged.emit(False)
+            self.stateChanged.emit(False, self._play_id)
             return
         self._playing = True
         if self._timer is None:
@@ -769,14 +867,14 @@ class _PlaybackWorker(QObject):
             self._timer.setInterval(30)
             self._timer.timeout.connect(self._on_tick)
         self._timer.start()
-        self.stateChanged.emit(True)
+        self.stateChanged.emit(True, self._play_id)
 
     @Slot()
     def stop_play(self) -> None:
         if self._playing:
-            self.tick.emit(self._position(), time.perf_counter())
+            self.tick.emit(self._position(), time.perf_counter(), self._play_id)
         self._teardown()
-        self.stateChanged.emit(False)
+        self.stateChanged.emit(False, self._play_id)
 
     @Slot(float)
     def set_volume(self, v: float) -> None:
@@ -804,14 +902,14 @@ class _PlaybackWorker(QObject):
         except Exception:
             drained, idle = False, False
         if drained and idle:
-            self.tick.emit(self._duration_ms, time.perf_counter())
+            self.tick.emit(self._duration_ms, time.perf_counter(), self._play_id)
             self._teardown()
-            self.stateChanged.emit(False)
-            self.finished.emit()
+            self.stateChanged.emit(False, self._play_id)
+            self.finished.emit(self._play_id)
             return
         if idle and not drained:
             self.underruns += 1            # 还没喂完就 Idle = 声卡被饿到了
-        self.tick.emit(self._position(), time.perf_counter())
+        self.tick.emit(self._position(), time.perf_counter(), self._play_id)
 
     def _teardown(self) -> None:
         self._playing = False

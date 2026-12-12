@@ -350,12 +350,13 @@ class NoteTypePanel(QWidget):
         if self._loading:
             return
         order = [self.list.item(i).data(Qt.UserRole) for i in range(self.list.count())]
+        before = self.doc.snapshot(include_theme=True)
         self.doc.project.theme.order = order
         # 重排音符所属行
         for n in self.doc.project.chart.notes:
             if n.type in order:
                 n.lane = order.index(n.type)
-        self.doc.touch("调整行顺序")
+        self.doc.commit_external("调整行顺序", before)
         self.orderChanged.emit()
 
     # ---------------------------------------------------------------- 编辑
@@ -793,7 +794,7 @@ class ChartPanel(QWidget):
         src = clip.timeline_to_source(float(v))
         segs = list(clip.timemap.segments)
         clip.timemap.set_segments(segs, src)
-        self.doc.touch("节拍偏移")
+        self.doc.touch("节拍偏移", "timing")
         self.changed.emit()
 
     def _apply_snap(self, *_) -> None:
@@ -815,7 +816,7 @@ class ChartPanel(QWidget):
         rs.width, rs.height = w, h
         if follows:
             ex.width, ex.height = w, h
-        self.doc.touch("条带尺寸")
+        self.doc.touch("条带尺寸", "size")
         self.changed.emit()
         self.renderChanged.emit()
 
@@ -1446,7 +1447,7 @@ class StylePanel(QWidget):
     def seg_split(self) -> None:
         t = float(self.sp_segtime.value())
         th = self.doc.project.theme
-        segs = sorted(th.segments, key=lambda s: float(s.start_ms))
+        segs = sorted(map(copy.copy, th.segments), key=lambda s: float(s.start_ms))
         if not segs:
             segs = [JudgeSegment(0.0, t, copy.deepcopy(th.judge)),
                     JudgeSegment(t, 0.0, copy.deepcopy(th.judge))]
@@ -1812,8 +1813,14 @@ class EffectPanel(QWidget):
     # ------------------------------------------------------------- 撤销
     def _begin_edit(self, label: str) -> None:
         if self._pend is None:
-            self._pend = self.doc.snapshot()
+            self._pend = {"effects": [e.to_dict() for e in self.doc.project.effects]}
         self._pend_label = label
+
+    def cancel_edit(self):
+        self._pend = None
+
+    def finish_edit(self):
+        self._end_edit()
 
     def _end_edit(self, label: str = "") -> None:
         if self._pend is None:
@@ -1823,10 +1830,8 @@ class EffectPanel(QWidget):
         self.changed.emit()
 
     def _live(self) -> None:
-        """改参数：只标脏 + 通知重画，不产生撤销步（松手时由 _end_edit 收尾）。"""
-        if self._pend is None:
-            self._begin_edit(tr("编辑特效"))
-        self.doc.touch(tr("编辑特效"))
+        """连续编辑只重画；editingFinished 一次性提交历史和脏状态。"""
+        self.doc.project.invalidate_effects()
         self.changed.emit()
         self._refresh_title()
 
@@ -1916,6 +1921,7 @@ class EffectPanel(QWidget):
         cue = self._cue()
         if cue is None:
             return
+        self._begin_edit(tr("移动特效点"))
         cue.t = float(self.sp_t.value())
         self.doc.project.sort_effects()
         self.doc.state.selected_effect = self.doc.project.effects.index(cue)
@@ -1929,6 +1935,7 @@ class EffectPanel(QWidget):
                           lambda: setattr(spec, attr, value))
             self.changed.emit()
             return
+        self._begin_edit(tr("编辑特效"))
         setattr(spec, attr, value)
         self._live()
 
@@ -2328,16 +2335,8 @@ class ExportPanel(QWidget):
         self.sp_pad.setEnabled(not is_custom)
 
     def _duration_ms(self) -> float:
-        ex = self.doc.project.export
-        if ex.range_mode == "custom" and ex.t_end > ex.t_start:
-            return max(0.0, float(ex.t_end) - float(ex.t_start))
-        audio = 0.0
-        for c in self.doc.project.clips:
-            try:
-                audio = max(audio, float(c.end_ms()))
-            except Exception:
-                pass
-        lo, hi = compute_range(self.doc.project, audio)
+        project = self.doc.project
+        lo, hi = compute_range(project, project.media_end_ms())
         return max(0.0, hi - lo)
 
     def _hint(self) -> None:
@@ -2348,12 +2347,17 @@ class ExportPanel(QWidget):
             "mov_qtrle": tr("QuickTime 动画：剪映等软件兼容好，纯色图形体积中等，推荐先用这个。"),
             "webm_vp9": tr("VP9 alpha：体积最小（约为 qtrle 的 1/15），Chrome / 部分剪辑软件支持；导入前先试一下。"),
             "webm_vp8": tr("VP8 alpha：兼容老一点的解码器，体积比 VP9 稍大。"),
-            "png_seq": tr("PNG 序列：绝对不会翻车，配合「导入序列」使用，体积很大。"),
+            "png_seq": tr("PNG 序列：每次在所选目录中新建独立的 frames 子目录，避免覆盖已有图片。"),
             "mp4_black": tr("黑底 MP4：没有透明通道，在剪辑软件里把混合模式设为「滤色 / 变亮」即可去掉黑底，体积小。"),
         }
         self.lbl_hint.setText(tips.get(f, ""))
+        self.refresh_estimate()
+
+    def refresh_estimate(self):
+        ex = self.doc.project.export
+        f = ex.fmt
         dur = self._duration_ms()
-        frames = max(1, int(dur / 1000.0 * max(1, int(ex.fps))))
+        frames = max(1, round(dur / 1000.0 * max(1, int(ex.fps))))
         est = estimate_size_mb(f, ex.width, ex.height, frames)
         self.lbl_estimate.setText(trf(
             "预计 {dur:.1f}s · {frames} 帧 · 约 {size:.0f} MB（{w}×{h}@{fps}fps，内容不同会有差异）",
@@ -2380,6 +2384,8 @@ class ExportPanel(QWidget):
         if self._loading:
             return
         ex = self.doc.project.export
+        if (ex.fmt == "png_seq") != (self.cb_fmt.currentData() == "png_seq"):
+            self.ed_out.clear()  # 文件与序列目录不可共用同一目标。
         ex.fmt = self.cb_fmt.currentData()
         ex.quality = self.cb_quality.currentData()
         ex.fps = int(self.sp_fps.value())
@@ -2752,7 +2758,7 @@ class StatsPanel(QWidget):
         from ..model import StatSegment
 
         t = float(self.sp_stat_time.value())
-        segs = sorted(self._segments(), key=lambda s: float(s.start_ms))
+        segs = sorted(map(copy.copy, self._segments()), key=lambda s: float(s.start_ms))
         if not segs:
             segs = [StatSegment(0.0, t), StatSegment(t, 0.0)]
         else:

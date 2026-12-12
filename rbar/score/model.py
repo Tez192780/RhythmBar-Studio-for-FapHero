@@ -92,7 +92,8 @@ def rate_from_intervals(rows, bpm=None, total_beats=None):
             hz = n / dur
         r[(grid >= a) & (grid < b)] = hz
     if total_beats:
-        cur = float(np.trapezoid(r, dx=DT))
+        # Equal-width trapezoids, using operations available on both NumPy 1.x and 2.x.
+        cur = float(np.sum(DT * (r[1:] + r[:-1]) / 2.0))
         if cur > 0:
             r *= total_beats / cur
     return grid, r

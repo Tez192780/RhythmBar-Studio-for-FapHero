@@ -26,7 +26,9 @@ def _config_dir() -> str:
     兼容：若标准目录里没有配置文件，但当前目录有旧版 rbar_settings.json，
     则在首次读取时由调用方迁移（AppSettings._migrate_legacy_config 负责）。
     """
-    if sys.platform == "win32":
+    if os.environ.get("RBAR_CONFIG_DIR"):
+        d = os.path.abspath(os.environ["RBAR_CONFIG_DIR"])
+    elif sys.platform == "win32":
         base = os.environ.get("APPDATA") or os.path.expanduser("~")
         d = os.path.join(base, APP)
     elif sys.platform == "darwin":
@@ -67,7 +69,9 @@ def _as_bool(v, default: bool) -> bool:
 class AppSettings:
     def __init__(self):
         # 先读 QSettings（兼容旧版本/窗口几何），再用当前目录的简单配置文件覆盖。
-        self._s = QSettings(ORG, APP)
+        isolated = bool(os.environ.get("RBAR_CONFIG_DIR"))
+        self._s = (QSettings(os.path.join(_config_dir(), "settings.ini"), QSettings.IniFormat)
+                   if isolated else QSettings(ORG, APP))
         g = self._s.value
         self.ffmpeg: str = str(g("ffmpeg", "") or "") or find_ffmpeg()
         self.latency_ms: float = _as_float(g("latency_ms", 0.0), 0.0)
@@ -104,8 +108,11 @@ class AppSettings:
         self.shortcuts: dict[str, str] = {}
 
         self.config_path = os.path.join(_config_dir(), CONFIG_NAME)
-        self._migrate_legacy_config()
+        if not isolated:
+            self._migrate_legacy_config()
         self._load_file()
+        if isolated:
+            self.check_updates = False
         if not os.path.isfile(self.config_path):
             self._save_file()          # 首次启动就在当前目录落地一个可读可改的配置
 
@@ -186,7 +193,7 @@ class AppSettings:
             self.export = d["export"]
         if isinstance(d.get("shortcuts"), dict):
             self.shortcuts = {str(k): str(v) for k, v in d["shortcuts"].items()
-                              if isinstance(v, str) and v.strip()}
+                              if isinstance(v, str)}
 
     def _save_file(self) -> None:
         data = {

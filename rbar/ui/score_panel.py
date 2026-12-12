@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 
 from .. import score as scorer
 from ..doc import Doc
+from ..tasks import Task
 from ..i18n import current_language, tr, trf
 from ..score import card, i18n as si18n, model
 from .panels import _scroll
@@ -188,18 +189,20 @@ class ScorePanel(QWidget):
             self.lbl_src.setText(trf("{name}（{n} 个音符）",
                                      name=name, n=len(self.doc.project.chart.notes)))
 
+    def project_changed(self):
+        if self._score_sig is not None:
+            self._score_sig = None
+            self._last_rows = []
+            self._stale = False
+            self._update_state()
+
     def _chart_sig(self):
-        """谱面指纹：音符数 + 时间/长条总和。够便宜，一改就能发现。"""
-        notes = self.doc.project.chart.notes
-        return (len(notes),
-                round(sum(float(n.t) for n in notes), 3),
-                round(sum(float(n.dur or 0.0) for n in notes), 3))
+        return id(self.doc.project), self.doc.note_revision
 
     def _on_doc_changed(self, _label: str = "") -> None:
-        if not self._last_rows:
-            return
-        sig = self._chart_sig()
-        if sig != self._score_sig and not self._stale:
+        if self.doc.last_changes & {"notes", "patches"}:
+            self._update_source_label()
+        if self._score_sig is not None and not self._stale and self._score_sig != self._chart_sig():
             self._stale = True
             self._update_state()
 
@@ -246,43 +249,56 @@ class ScorePanel(QWidget):
     def _busy_on(self, text: str) -> None:
         self._busy = True
         self.lbl_state.setText(text)
-        QGuiApplication.setOverrideCursor(Qt.WaitCursor)
-        QGuiApplication.processEvents()
+        self.setCursor(Qt.WaitCursor)
 
     def _busy_off(self) -> None:
         self._busy = False
-        QGuiApplication.restoreOverrideCursor()
+        self.unsetCursor()
 
     def score_current(self) -> None:
         if self._busy:
             return
-        try:
-            if self.rb_files.isChecked():
-                if not self._files:
-                    QMessageBox.information(self, tr("难度评分"), tr("请先选择文件。"))
-                    return
-                self._busy_on(tr("正在计算…"))
-                rows, bad = [], []
-                for p in self._files:
-                    try:
-                        rows.append(scorer.score_file(p, self._bpm(), self._total()))
-                    except Exception as e:  # noqa: BLE001
-                        bad.append((os.path.basename(p), str(e)))
-            else:
-                if not self.doc.project.chart.notes:
-                    QMessageBox.information(self, tr("难度评分"), tr("当前工程还没有音符。"))
-                    return
-                self._busy_on(tr("正在计算…"))
-                rows, bad = [scorer.score_project(self.doc.project)], []
-        except Exception as e:  # noqa: BLE001
-            self._busy_off()
-            QMessageBox.warning(self, tr("解析失败"), str(e))
-            return
-        self._busy_off()
+        if self.rb_files.isChecked():
+            if not self._files:
+                QMessageBox.information(self, tr("难度评分"), tr("请先选择文件。"))
+                return
+            files, bpm, total = tuple(self._files), self._bpm(), self._total()
+            self._busy_on(tr("正在计算…"))
 
+            def score_files(is_cancelled):
+                rows, bad = [], []
+                for path in files:
+                    if is_cancelled():
+                        break
+                    try:
+                        rows.append(scorer.score_file(path, bpm, total))
+                    except Exception as exc:
+                        bad.append((os.path.basename(path), str(exc)))
+                return rows, bad
+
+            task = Task(score_files, parent=self, cancellable=True)
+            task.done.connect(lambda result: self._show_score(*result, sig=None))
+            task.failed.connect(self._score_failed)
+            task.start()
+            return
+        if not self.doc.project.chart.notes:
+            QMessageBox.information(self, tr("难度评分"), tr("当前工程还没有音符。"))
+            return
+        self._busy_on(tr("正在计算…"))
+        try:
+            self._show_score([scorer.score_project(self.doc.project)], [], self._chart_sig())
+        except Exception as exc:
+            self._score_failed(str(exc))
+
+    def _score_failed(self, message):
+        self._busy_off()
+        QMessageBox.warning(self, tr("解析失败"), message)
+
+    def _show_score(self, rows, bad, sig):
+        self._busy_off()
         self._last_rows = rows
         self._last_kind = "card" if len(rows) == 1 else "table"
-        self._score_sig = self._chart_sig()
+        self._score_sig = sig
         self._stale = False
         if rows:
             self._render_result()
@@ -300,9 +316,6 @@ class ScorePanel(QWidget):
             return
         self.rb_files.setChecked(True)
         self.score_current()
-        if len(self._last_rows) > 1:
-            self._last_kind = "table"
-            self._render_result()
 
     # ------------------------------------------------------------- 导出
     def _copy(self) -> None:

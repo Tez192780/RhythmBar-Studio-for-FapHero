@@ -7,7 +7,8 @@ from dataclasses import dataclass, field
 
 from PySide6.QtCore import QObject, Signal
 
-from .model import Chart, Note, Project, UndoStack
+from .model import Note, Project, UndoStack
+from .timing import TimeMap
 from .theme import Theme
 
 
@@ -69,57 +70,75 @@ class Doc(QObject):
         self._dirty = False
         self._pending: dict | None = None
 
-    # ------------------------------------------------------------- 撤销
-    def snapshot(self, include_theme: bool = False,
-                 include_clips: bool = False,
-                 include_render: bool = False) -> dict:
-        """只快照谱面（默认）。
+        self._clean_revision = self.undo_stack.revision
+        self._pending_notes = None
+        self.note_revision = 0
+        self.last_changes: set[str] = set()
 
-        外观/导出/媒体片段是“非撤销式”的状态：如果整份 Project 都进快照，
-        撤销一个音符会把这些东西一起回滚（甚至删掉刚导入的媒体）。
-        只有明确需要“连外观结构一起撤销”的操作（如删除音符类型）才带上 theme；
-        片段拖动/切分/导入用 include_clips=True。
-        """
-        snap: dict = {
-            "chart": copy.deepcopy(self.project.chart.to_dict()),
-            "effects": copy.deepcopy([e.to_dict() for e in self.project.effects]),
-        }
+    def _notify(self, label, fields):
+        self.last_changes = set(fields)
+        if self.last_changes & {"notes", "patches"}:
+            self.note_revision += 1
+        if "effects" in self.last_changes:
+            self.project.invalidate_effects()
+        self.changed.emit(label)
+
+    def snapshot(self, include_theme=False, include_clips=False, include_render=False) -> dict:
+        """复杂编辑的兜底快照；提交时剔除未变化的域。"""
+        project = self.project
+        snap = {"notes": [n.values() for n in project.chart.notes],
+                "timemap": project.chart.timemap.to_dict(),
+                "effects": [e.to_dict() for e in project.effects]}
         if include_theme:
-            snap["theme"] = copy.deepcopy(self.project.theme.to_dict())
+            snap["theme"] = copy.deepcopy(project.theme.to_dict())
         if include_clips:
-            snap["clips"] = copy.deepcopy([c.to_dict() for c in self.project.clips])
+            snap["clips"] = [c.to_dict() for c in project.clips]
         if include_render:
-            # 渲染设置里也有可编辑结构（Beats 统计分段），按需一起快照
-            snap["render"] = copy.deepcopy(self.project.render.to_dict())
+            snap["render"] = project.render.to_dict()
         return snap
 
     def _restore(self, snap: dict) -> None:
-        chart = Chart.from_dict(snap.get("chart", {}))
-        self.project.chart.timemap = chart.timemap
-        self.project.chart.notes = chart.notes
-        self.project.chart.sort()
+        chart = self.project.chart
+        if "timemap" in snap:
+            chart.timemap = TimeMap.from_dict(snap["timemap"])
+        if "notes" in snap:
+            chart.notes = [Note(*row) for row in snap["notes"]]
+        for remove, insert in snap.get("patches", ()):
+            # Sorted positions disambiguate even identical simultaneous notes. Each
+            # patch is relative to its predecessor, not to the final sorted list.
+            if len(remove) + len(insert) < 32:
+                for i in reversed(remove):
+                    chart.notes.pop(i)
+                for i, row in insert:
+                    chart.notes.insert(i, Note(*row))
+            else:
+                discarded = set(remove)
+                keep = iter(n for i, n in enumerate(chart.notes) if i not in discarded)
+                additions = dict(insert)
+                size = len(chart.notes) - len(remove) + len(insert)
+                chart.notes = [Note(*additions[i]) if i in additions else next(keep) for i in range(size)]
+        if "notes" in snap or snap.get("patches"):
+            chart.reindex()
         if "effects" in snap:
             from .model import EffectCue
-            self.project.effects = [EffectCue.from_dict(x) for x in snap["effects"]
-                                    if isinstance(x, dict)]
+            self.project.effects = [EffectCue.from_dict(x) for x in snap["effects"]]
             self.project.sort_effects()
-            if not (0 <= int(getattr(self.state, "selected_effect", -1))
-                    < len(self.project.effects)):
+            if not 0 <= self.state.selected_effect < len(self.project.effects):
                 self.state.selected_effect = -1
         if "clips" in snap:
             from .model import MediaClip
             self.project.clips = [MediaClip.from_dict(x) for x in snap["clips"]]
-            ids = {c.id for c in self.project.clips}
-            if self.state.selected_clip_id not in ids:
+            self.project.sync_media_paths()
+            if not self.project.clip_by_id(self.state.selected_clip_id):
                 self.state.selected_clip_id = ""
         if "theme" in snap:
-            self.project.theme = Theme.from_dict(snap["theme"])
+            self.project.theme = Theme.from_dict(copy.deepcopy(snap["theme"]))
         if "render" in snap:
             from .model import RenderSettings
             self.project.render = RenderSettings.from_dict(snap["render"])
         self.selection.clear()
-        self._mark_dirty(True)
-        self.changed.emit("撤销")
+        self._mark_dirty(self._clean_revision != self.undo_stack.revision)
+        self._notify("撤销", snap.keys() - {"_rev"})
         self.selectionChanged.emit()
         if "clips" in snap:
             self.audioNeedsReload.emit()
@@ -154,48 +173,84 @@ class Doc(QObject):
         if r:
             self._restore(r[1])
 
-    def edit(self, label: str, fn, *, emit: bool = True, include_theme: bool = False,
-             include_clips: bool = False, include_render: bool = False) -> None:
-        """立即执行一次可撤销的修改。
-
-        include_theme=True 用于“删音符类型”这种同时改谱面与 theme 的操作；
-        普通音符/时间编辑不要带 theme，否则撤销会顺手回滚外观。
-        """
-        before = self.snapshot(include_theme, include_clips, include_render)
-        fn()
-        self.project.chart.sort()
-        after = self.snapshot(include_theme, include_clips, include_render)
-        self.undo_stack.push(label, before, after)
+    def _record(self, label, before, after, emit=True):
+        fields = {k for k in before if before[k] != after[k]}
+        if not fields:
+            return
+        self.undo_stack.push(label, {k: before[k] for k in fields}, {k: after[k] for k in fields})
         self._mark_dirty(True)
         if emit:
-            self.changed.emit(label)
+            self._notify(label, fields)
 
-    # 拖动等连续操作：按下时 begin()，松开时 commit()
-    def begin(self, include_clips: bool = False) -> None:
+    def _rows(self, notes) -> list[tuple[int, tuple]]:
+        """Small edits use the time index. Large selections use one linear scan."""
+        chart = self.project.chart
+        if len(notes) < 32:
+            return sorted((i, n.values()) for n in notes if (i := chart.index_of(n)) >= 0)
+        selected = set(notes)
+        return [(i, n.values()) for i, n in enumerate(chart.notes) if n in selected]
+
+    def _record_rows(self, label, old, new):
+        def patch(src, dest):
+            return {"patches": [([i for i, _ in src], dest)]}
+        self._record(label, patch(new, old), patch(old, new))
+
+    def add_notes(self, label: str, notes: list[Note]) -> None:
+        if len(notes) == 1:
+            self.project.chart.add(notes[0])
+        elif notes:
+            self.project.chart.add_many(notes)
+        self.record_added(label, notes)
+
+    def record_added(self, label: str, notes: list[Note]) -> None:
+        self._record_rows(label, [], self._rows(notes))
+
+    def remove_notes(self, label, notes):
+        old = self._rows(notes)
+        self.project.chart.remove_many(notes)
+        self._record_rows(label, old, [])
+
+    def begin_notes(self, notes):
+        targets = list(notes)
+        self._pending_notes = (targets, self._rows(targets))
+
+    def change_notes(self, label: str, fn) -> None:
+        self.begin_notes(self.selection)
+        fn()
+        self.commit(label)
+
+    def edit(self, label: str, fn, *, emit=True, include_theme=False,
+             include_clips=False, include_render=False) -> None:
+        before = self.snapshot(include_theme, include_clips, include_render)
+        fn()
+        self.commit_external(label, before, emit=emit)
+
+    def begin(self, include_clips=False) -> None:
         self._pending = self.snapshot(include_clips=include_clips)
 
     def commit(self, label: str) -> None:
-        if self._pending is None:
-            return
-        before, self._pending = self._pending, None
-        include_clips = "clips" in before
-        after = self.snapshot(include_clips=include_clips)
-        if before == after:
-            return
-        self.undo_stack.push(label, before, after)
-        self._mark_dirty(True)
-        self.changed.emit(label)
+        if self._pending_notes is not None:
+            targets, old = self._pending_notes
+            self._pending_notes = None
+            self.project.chart.sort()
+            self._record_rows(label, old, self._rows(targets))
+        elif self._pending is not None:
+            before, self._pending = self._pending, None
+            self.commit_external(label, before)
 
     def cancel(self) -> None:
-        self._pending = None
+        self._pending = self._pending_notes = None
 
-    def commit_external(self, label: str, before: dict) -> None:
-        """外部（对话框/批量操作）已经改完数据后统一收尾：记撤销 + 标脏 + 通知。"""
-        self.project.chart.sort()
-        self.undo_stack.push(label, before, self.snapshot(
-            "theme" in before, "clips" in before, "render" in before))
-        self._mark_dirty(True)
-        self.changed.emit(label)
+    def commit_external(self, label: str, before: dict, *, emit=True) -> None:
+        """Submit a mixed snapshot or an effects-only live edit."""
+        if "clips" in before:
+            self.project.sync_media_paths()
+        if "notes" in before:
+            self.project.chart.sort()
+            after = self.snapshot("theme" in before, "clips" in before, "render" in before)
+        else:
+            after = {"effects": [e.to_dict() for e in self.project.effects]}
+        self._record(label, before, after, emit)
 
     # ------------------------------------------------------------- 选择
     def set_selection(self, notes) -> None:
@@ -225,9 +280,11 @@ class Doc(QObject):
             self.dirtyChanged.emit(v)
 
     def mark_clean(self) -> None:
+        self._clean_revision = self.undo_stack.revision
         self._mark_dirty(False)
 
-    def touch(self, label: str = "修改") -> None:
+    def touch(self, label: str = "修改", field: str = "visual") -> None:
         """非撤销式改动（例如外观参数实时调节）。"""
+        self._clean_revision = None
         self._mark_dirty(True)
-        self.changed.emit(label)
+        self._notify(label, {field})

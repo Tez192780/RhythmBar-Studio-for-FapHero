@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import os
+import tempfile
+import uuid
 import subprocess
 import threading
 import time
@@ -23,13 +25,14 @@ from PySide6.QtGui import QColor, QImage, QPainter
 
 from .audio import FFMPEG_NAME, find_ffmpeg
 from .model import Project
+from .tasks import PipeWatch
 from .render import BarRenderer
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
 # ------------------------------------------------------------ 输出位置可写性
-def check_output_writable(out_path: str) -> str:
+def check_output_writable(out_path: str, *, sequence: bool = False) -> str:
     """在开渲染之前先确认输出位置能写。
 
     返回空字符串 = 可以写；否则返回一句能直接给用户看的原因。
@@ -40,19 +43,17 @@ def check_output_writable(out_path: str) -> str:
     if not raw:
         return "没有指定输出文件"
     path = os.path.abspath(raw)
-    folder = os.path.dirname(path) or "."
+    folder = path if sequence else os.path.dirname(path) or "."
     try:
         os.makedirs(folder, exist_ok=True)
     except OSError as e:
         return f"无法创建目录 {folder}：{e.strerror or e}"
-    probe = os.path.join(folder, f".rbar_write_test_{os.getpid()}")
     try:
-        with open(probe, "wb") as f:
+        with tempfile.NamedTemporaryFile(dir=folder, prefix=".rbar-probe-") as f:
             f.write(b"0")
-        os.remove(probe)
     except OSError as e:
         return f"目录不可写 {folder}：{e.strerror or e}"
-    if os.path.exists(path):
+    if not sequence and os.path.exists(path):
         try:
             with open(path, "ab"):
                 pass
@@ -144,6 +145,7 @@ def build_command(fmt: str, w: int, h: int, fps: int, quality: str, out_path: st
 # ------------------------------------------------------------------ 时间范围
 def compute_range(project: Project, audio_duration_ms: float = 0.0) -> tuple[float, float]:
     ex = project.export
+    audio_duration_ms = audio_duration_ms or project.media_end_ms()
     if ex.range_mode == "custom" and ex.t_end > ex.t_start:
         return float(ex.t_start), float(ex.t_end)
     lo, hi = project.chart.bounds()
@@ -200,13 +202,12 @@ def draw_canvas(p, project: Project, w: int, h: int, t_ms: float, ss: int,
     p.restore()
 
 
-def _solid_for(project: Project, fmt: str) -> QColor | None:
-    ex = project.export
-    if ex.background == "color":
-        return QColor(ex.bg_color)
-    if ex.background == "black":
+def _solid_for(background: str, bg_color: str, fmt: str) -> QColor | None:
+    if background == "color":
+        return QColor(bg_color)
+    if background == "black":
         return QColor(0, 0, 0)
-    if ex.background == "white":
+    if background == "white":
         return QColor(255, 255, 255)
     if not has_alpha(fmt):
         return QColor(0, 0, 0)
@@ -217,14 +218,13 @@ def _solid_for(project: Project, fmt: str) -> QColor | None:
 def render_frame_image(project: Project, t_ms: float, w: int, h: int, supersample: int = 1,
                        background: str = "transparent", bg_color: str = "#000000") -> QImage:
     ss = max(1, int(supersample))
-    old_bg, old_color = project.export.background, project.export.bg_color
-    project.export.background, project.export.bg_color = background, bg_color
     img = QImage(int(w) * ss, int(h) * ss, QImage.Format_ARGB32_Premultiplied)
     img.fill(Qt.transparent)
     p = QPainter(img)
-    draw_canvas(p, project, int(w), int(h), t_ms, ss, _solid_for(project, "still"))
-    p.end()
-    project.export.background, project.export.bg_color = old_bg, old_color
+    try:
+        draw_canvas(p, project, int(w), int(h), t_ms, ss, _solid_for(background, bg_color, "still"))
+    finally:
+        p.end()
     if ss > 1:
         img = img.scaled(int(w), int(h), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
     return img.convertToFormat(QImage.Format_ARGB32)
@@ -238,8 +238,11 @@ def export_still(project: Project, t_ms: float, path: str, w: int | None = None,
         supersample if supersample is not None else ex.supersample,
         ex.background, ex.bg_color,
     )
-    if not img.save(path):
-        raise RuntimeError(f"无法写入图片：{path}")
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(path))) as tmp:
+        staged = os.path.join(tmp, "still.png")
+        if not img.save(staged):
+            raise RuntimeError(f"无法写入图片：{path}")
+        os.replace(staged, path)
     return path
 
 
@@ -273,29 +276,41 @@ def export_video(
     t0, t1 = compute_range(project, audio_duration_ms)
     total = max(1, int(round((t1 - t0) / 1000.0 * fps)))
 
-    if ex.fmt == "png_seq":
-        # 没写扩展名就当成目录，帧文件放进去
-        if os.path.splitext(out_path)[1].lower() in (".png", ""):
-            if os.path.splitext(out_path)[1]:
-                folder = os.path.dirname(os.path.abspath(out_path))
-                base = os.path.splitext(os.path.basename(out_path))[0]
-            else:
-                folder = os.path.abspath(out_path)
-                base = os.path.basename(os.path.normpath(out_path)) or "frame"
-        else:
-            folder = os.path.dirname(os.path.abspath(out_path))
-            base = os.path.splitext(os.path.basename(out_path))[0]
-        os.makedirs(folder, exist_ok=True)
-        out_path = os.path.join(folder, f"{base}_%05d.png")
-
-    target_dir = os.path.dirname(os.path.abspath(out_path))
-    if target_dir:
-        os.makedirs(target_dir, exist_ok=True)
-    # 先验证能不能写，别等渲染完几万帧才在最后一步报「拒绝访问」
-    problem = check_output_writable(out_path)
+    sequence = ex.fmt == "png_seq"
+    problem = check_output_writable(out_path, sequence=sequence)
     if problem:
-        raise RuntimeError("无法写入输出文件：\n" + problem
-                           + "\n\n请在「导出」面板里换一个目录（例如「视频」或桌面）。")
+        raise RuntimeError("无法写入输出文件：\n" + problem)
+    dest = os.path.abspath(out_path)
+    folder = dest if sequence else os.path.dirname(dest)
+    # 同卷暂存，不让 ffmpeg 直接打开用户的文件。序列按次发布到全新子目录。
+    with tempfile.TemporaryDirectory(dir=folder, prefix=".rbar-export-") as tmp:
+        if sequence:
+            staged = os.path.join(tmp, "frames")
+            os.mkdir(staged)
+            target = os.path.join(staged, "frame_%05d.png")
+        else:
+            target = os.path.join(tmp, "video" + os.path.splitext(dest)[1])
+        result = _encode(project, target, ff, w, h, fps, t0, total, progress, is_cancelled)
+        result.path = dest
+        if result.cancelled or (is_cancelled and is_cancelled()):
+            result.cancelled = True
+            return result
+        if sequence:
+            if any(not os.path.getsize(os.path.join(staged, f"frame_{n:05d}.png"))
+                   for n in range(1, total + 1)):
+                raise RuntimeError("PNG 序列输出不完整")
+            published = os.path.join(dest, "frames-" + uuid.uuid4().hex[:12])
+            os.rename(staged, published)
+            result.path = os.path.join(published, "frame_%05d.png")
+        else:
+            if not os.path.getsize(target):
+                raise RuntimeError("编码器未生成有效文件")
+            os.replace(target, dest)
+        return result
+
+
+def _encode(project, out_path, ff, w, h, fps, t0, total, progress, is_cancelled):
+    ex = project.export
     cmd = build_command(ex.fmt, w, h, fps, ex.quality, out_path, ff)
 
     errors: list[str] = []
@@ -309,6 +324,17 @@ def export_video(
         except Exception:
             pass
 
+    ss = max(1, int(ex.supersample))
+    img = QImage(w * ss, h * ss, QImage.Format_ARGB32_Premultiplied)
+    solid = _solid_for(ex.background, ex.bg_color, ex.fmt)
+    renderer = BarRenderer(project)
+    frame_bytes = w * h * 4
+    started = time.time()
+    done = 0
+    cancelled = False
+
+    if img.isNull():
+        raise MemoryError("导出画布过大，无法分配内存")
     proc = subprocess.Popen(
         cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         creationflags=CREATE_NO_WINDOW,
@@ -316,15 +342,7 @@ def export_video(
     assert proc.stdin is not None and proc.stderr is not None
     th = threading.Thread(target=_read_stderr, args=(proc.stderr,), daemon=True)
     th.start()
-
-    ss = max(1, int(ex.supersample))
-    img = QImage(w * ss, h * ss, QImage.Format_ARGB32_Premultiplied)
-    solid = _solid_for(project, ex.fmt)
-    renderer = BarRenderer(project)
-    frame_bytes = w * h * 4
-    started = time.time()
-    done = 0
-    cancelled = False
+    watch = PipeWatch(proc, is_cancelled)
 
     try:
         for i in range(total):
@@ -334,47 +352,54 @@ def export_video(
             t_ms = t0 + i * 1000.0 / fps
             img.fill(Qt.transparent)
             p = QPainter(img)
-            draw_canvas(p, project, w, h, t_ms, ss, solid, renderer)
-            p.end()
+            try:
+                draw_canvas(p, project, w, h, t_ms, ss, solid, renderer)
+            finally:
+                p.end()
             if ss > 1:
                 out = img.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
             else:
                 out = img
             if out.format() != QImage.Format_ARGB32:
                 out = out.convertToFormat(QImage.Format_ARGB32)
-            buf = out.constBits().tobytes()
+            buf = out.constBits()
             if len(buf) != frame_bytes:  # 有行对齐时按行裁剪
                 stride = out.bytesPerLine()
                 buf = b"".join(buf[y * stride: y * stride + w * 4] for y in range(h))
             proc.stdin.write(buf)
+            watch.touch()
             done += 1
             if progress is not None and (done % 5 == 0 or done == total):
                 elapsed = time.time() - started
                 eta = (elapsed / done) * (total - done) if done else 0.0
                 progress(done, total, eta)
         proc.stdin.close()
-        code = proc.wait()
-        if cancelled:
-            # 取消时把已经写出的半成品删掉，避免被当成完整视频
-            try:
-                if os.path.isfile(out_path):
-                    os.remove(out_path)
-            except OSError:
-                pass
+        code = proc.wait(timeout=120)
+        th.join(timeout=1.0)
+        if cancelled or (is_cancelled and is_cancelled()):
             return ExportResult(out_path, done, time.time() - started, True)
         if code != 0:
             tail = "\n".join(errors[-6:]) or f"ffmpeg 退出码 {code}"
             raise RuntimeError("导出失败：\n" + tail + _permission_hint(errors, out_path))
-    except BrokenPipeError:
+    except OSError as exc:
+        if is_cancelled and is_cancelled():
+            return ExportResult(out_path, done, time.time() - started, True)
+        if watch.timed_out:
+            raise TimeoutError("视频编码超时") from exc
+        th.join(timeout=1.0)
         tail = "\n".join(errors[-6:])
         raise RuntimeError("ffmpeg 提前退出：\n" + tail + _permission_hint(errors, out_path))
     finally:
+        watch.close()
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
         try:
-            if proc.poll() is None:
-                proc.kill()
-        except Exception:
+            proc.stdin.close()
+        except OSError:
             pass
         th.join(timeout=1.0)
+        proc.stderr.close()
 
     if progress is not None:
         progress(done, total, 0.0)
