@@ -11,20 +11,11 @@ ucrtbase.dll 是 Windows 10/11 自带的 UCRT，不重复打包；部分安全�
 """
 
 import os
+import runpy
 
 ROOT = os.path.dirname(os.path.abspath(SPEC))
 
-EXCLUDES = [
-    "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtWebEngineQuick",
-    "PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtQuickWidgets", "PySide6.QtQuick3D",
-    "PySide6.Qt3DCore", "PySide6.Qt3DRender", "PySide6.Qt3DInput",
-    "PySide6.Qt3DLogic", "PySide6.Qt3DAnimation", "PySide6.Qt3DExtras",
-    "PySide6.QtCharts", "PySide6.QtDataVisualization", "PySide6.QtPdf",
-    "PySide6.QtPdfWidgets", "PySide6.QtDesigner", "PySide6.QtHelp", "PySide6.QtTest",
-    "PySide6.QtSql", "PySide6.QtBluetooth", "PySide6.QtNfc", "PySide6.QtPositioning",
-    "PySide6.QtSensors", "PySide6.QtSerialPort", "PySide6.QtWebSockets",
-    "PySide6.QtWebChannel",
-]
+common = runpy.run_path(os.path.join(ROOT, "devtools", "package_common.py"))
 
 # 这些是 hook 顺手带进来的 Qt DLL / 插件，本工具用不到。
 _DROP_BIN_NAMES = {
@@ -48,16 +39,7 @@ def _keep_binary(item) -> bool:
 
 a = Analysis(
     [os.path.join(ROOT, "main.py")],
-    pathex=[ROOT],
-    binaries=[],
-    datas=[(os.path.join(ROOT, "assets"), "assets")],
-    hiddenimports=[],
-    hookspath=[],
-    hooksconfig={},
-    runtime_hooks=[],
-    excludes=EXCLUDES,
-    noarchive=False,
-    optimize=0,
+    **common["analysis_options"](ROOT),
 )
 a.binaries = [b for b in a.binaries if _keep_binary(b)]
 a.datas = [d for d in a.datas

@@ -8,7 +8,9 @@
 *.txt text eol=lf
 *.json text eol=lf
 *.toml text eol=lf
-package.spec text eol=lf
+*.spec text eol=lf
+*.sh text eol=lf
+*.yml text eol=lf
 
 # 二进制
 *.png binary

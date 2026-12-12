@@ -2,7 +2,7 @@
 #
 # 用法（在项目任意位置，Windows PowerShell 5.1 即可）：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File devtools\backup.ps1
-#   powershell -NoProfile -ExecutionPolicy Bypass -File devtools\backup.ps1 -Dest E:\bk -Keep 20
+#   .\devtools\backup.ps1 -Dest "$HOME\Backups" -Keep 20
 #
 # 产物（同一时间戳配对，方便整对彻底删除）：
 #   Beatbar-Maker-<时间戳>.zip     工作区源码快照，可直接解压查看/运行
@@ -12,7 +12,8 @@
 
 [CmdletBinding()]
 param(
-    [string]$Dest = 'F:\DSH-Backups\Beatbar-Maker',
+    [string]$Dest = (Join-Path $HOME 'RhythmBar-Backups'),
+    [ValidateRange(1, 10000)]
     [int]$Keep = 10
 )
 
@@ -28,7 +29,7 @@ Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $skipDirs = @('.venv', '.git', '__pycache__', '.wheels', 'build', 'dist', '.idea', '.vscode')
-$skipFile = @('*.pyc', '*.pyo', 'rbar_settings.json.tmp', '*.log')
+$skipFile = @('.git', '*.pyc', '*.pyo', 'rbar_settings.json.tmp', '*.log')
 
 $files = Get-ChildItem -LiteralPath $root -Recurse -File -Force | Where-Object {
     $rel = $_.FullName.Substring($root.Length + 1)
@@ -61,7 +62,7 @@ $bundlePath = "$base.bundle"
 $hasGit = Test-Path (Join-Path $root '.git')
 if ($hasGit) {
     git -C $root bundle create $bundlePath --all 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0) { Write-Warning 'git bundle 创建失败，本次只有 zip 快照' }
+    if ($LASTEXITCODE -ne 0) { throw 'git bundle 创建失败，已保留 ZIP，停止清理旧快照' }
 }
 
 # ---- 3. 清理旧快照（按时间戳，成对保留 $Keep 份）

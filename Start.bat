@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 setlocal
-cd /d "%~dp0"
+cd /d "%~dp0" || exit /b 1
 
 rem ---------------------------------------------------------------- 选解释器
 rem 优先用项目内的 .venv（跟 requirements.txt 一起建的隔离环境）；
@@ -16,14 +16,14 @@ if not defined PYEXE (
     echo   安装时务必勾选 "Add python.exe to PATH"。
     echo   下载：https://www.python.org/downloads/windows/
     echo.
-    pause
+    if not defined CI pause
     exit /b 1
   )
   set "PYEXE=python"
 )
 
 rem ---------------------------------------------------------------- 检查依赖
-"%PYEXE%" -c "import PySide6, numpy" >nul 2>nul
+"%PYEXE%" -c "import sys, PySide6, numpy; sys.exit(sys.version_info[:2] < (3,10) or PySide6.__version_info__[:2] < (6,6) or numpy.lib.NumpyVersion(numpy.__version__) < '1.24.0')" >nul 2>nul
 if errorlevel 1 (
   echo   未检测到依赖，正在用 %PYEXE% 安装 PySide6 / numpy（约 100MB，只需一次）...
   "%PYEXE%" -X utf8 -m pip install -r requirements.txt
@@ -35,7 +35,7 @@ if errorlevel 1 (
     echo     3. 如果网络慢，可加国内镜像：
     echo        %PYEXE% -m pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
     echo.
-    pause
+    if not defined CI pause
     exit /b 1
   )
 )
@@ -46,8 +46,12 @@ set "PYWEXE="
 if exist ".venv\Scripts\pythonw.exe" (
   set "PYWEXE=.venv\Scripts\pythonw.exe"
 ) else (
-  where pythonw >nul 2>nul
-  if errorlevel 1 (set "PYWEXE=%PYEXE%") else (set "PYWEXE=pythonw")
+  set "PYWEXE=%PYEXE%"
+  if /i "%PYEXE%"=="python" (
+    where pythonw >nul 2>nul
+    if not errorlevel 1 set "PYWEXE=pythonw"
+  )
 )
 start "" "%PYWEXE%" -X utf8 "%~dp0main.py" %*
+if errorlevel 1 exit /b 1
 exit /b 0
