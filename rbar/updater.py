@@ -31,37 +31,35 @@ UA = "RhythmBar-Studio-Updater"
 _PRERELEASE_RE = re.compile(r"(?i)(?:alpha|beta|rc|preview|pre|dev)\d*$")
 
 
-def _zip_platform_suffix() -> str:
-    """release 附件名里的平台后缀（和打包脚本的产物命名保持一致）：
-    Windows: RhythmBar-Studio-{tag}-win64.zip
-    macOS:   RhythmBar-Studio-{tag}-macOS-{arch}.zip
-    """
-    if os.name == "nt":
-        return "win64"
-    return f"macOS-{platform.machine().lower() or 'arm64'}"
-
-
 def pick_asset(assets: list[dict]) -> dict | None:
-    """在 release 附件里挑当前平台能用的那个（zip 优先）。
-
-    平台匹配不上时退回「任意 zip/exe」，再退回第一个附件（保持旧行为，
-    让用户至少能拿到下载链接）。
-    """
-    if not assets:
-        return None
-    names = [str(a.get("name") or "").lower() for a in assets]
-
-    def first_hit(*keys: str) -> dict | None:
-        for n, a in zip(names, assets):
-            if n and any(k in n for k in keys):
-                return a
-        return None
-
-    if os.name == "nt":
-        hit = first_hit("win64", "win32", "windows", ".exe")
-    else:
-        hit = first_hit("macos", "darwin", "osx", platform.machine().lower())
-    return hit or first_hit(".zip", ".exe") or assets[0]
+    """仅返回匹配当前平台的附件。找不到兼容包时，让界面打开发布页。"""
+    system = platform.system()
+    machine = platform.machine().lower()
+    arm = machine in {"arm64", "aarch64"}
+    candidates = []
+    for asset in assets:
+        name = str(asset.get("name") or "").lower()
+        if system == "Windows":
+            if not name.endswith((".zip", ".exe")) or not (
+                    name.endswith(".exe") or re.search(r"(?:^|[-_.])(?:win64|win32|windows|win)(?:[-_.]|$)", name)):
+                continue
+        elif system == "Darwin":
+            if not name.endswith((".zip", ".dmg")) or not any(k in name for k in ("macos", "darwin", "osx")):
+                continue
+        else:
+            continue
+        has_arm = "arm64" in name or "aarch64" in name
+        has_intel = any(k in name for k in ("x86_64", "x64", "amd64", "win64"))
+        if "universal" in name or (has_arm and has_intel):
+            rank = 2
+        elif has_arm or has_intel:
+            if has_arm != arm:
+                continue
+            rank = 3
+        else:
+            rank = 1
+        candidates.append(((rank, name.endswith(".zip")), asset))
+    return max(candidates, key=lambda item: item[0])[1] if candidates else None
 
 
 def parse_version(text: str) -> tuple:
@@ -153,9 +151,6 @@ def _atom_entry(entry, ns) -> dict:
                       or entry.findtext("a:updated", "", ns)),
         "prerelease": _looks_prerelease(tag),
         "assets": [],
-        "download_url": (
-            f"https://github.com/{REPO}/releases/download/{tag}/"
-            f"RhythmBar-Studio-{tag}-{_zip_platform_suffix()}.zip"),
         "source": "atom",
     }
 
@@ -212,14 +207,23 @@ def fetch_release_detail(tag: str, timeout: float = 6.0) -> dict:
     return _api_release(json.loads(raw.decode("utf-8", "replace")))
 
 
-def fetch_latest(timeout: float = 8.0, current: str = "", etag: str = "") -> dict:
+def fetch_latest(timeout: float = 8.0, current: str = "", etag: str = "",
+                 cached_tag: str = "") -> dict:
     """取最新 release；没有 release 返回 {'none': True}。
 
     正常路径：atom -> （有新版本时）API 补附件。
     只有 atom 失败/只拿到预发布版时，才回退 API。
     """
     try:
-        res = fetch_via_atom(timeout, etag)
+        # ETag 与标签必须成对使用。旧配置只有 ETag 时重新拉取，不把 304 当作最新版。
+        res = fetch_via_atom(timeout, etag if cached_tag else "")
+        if res.get("not_modified"):
+            if not cached_tag or not etag:
+                raise ValueError("订阅源未提供可比对的版本")
+            res = {"etag": res.get("etag") or etag, "tag": cached_tag, "source": "atom-cache",
+                   "url": PAGE + "/tag/" + urllib.parse.quote(cached_tag, safe=""), "assets": []}
+        if res.get("prerelease"):
+            raise ValueError("订阅源中仅有预发布版本")
     except Exception as atom_err:  # noqa: BLE001
         try:
             return fetch_via_api_latest(timeout)
@@ -234,20 +238,16 @@ def fetch_latest(timeout: float = 8.0, current: str = "", etag: str = "") -> dic
         except Exception as e2:  # noqa: BLE001
             raise RuntimeError(f"连不上 GitHub：{e2}") from atom_err
 
-    if res.get("not_modified") or res.get("none"):
+    if res.get("none"):
         return res
-    if res.get("prerelease"):
-        # atom 只有预发布版时，用 API 的 latest（正式版）兜底
-        try:
-            return fetch_via_api_latest(timeout)
-        except Exception:  # noqa: BLE001
-            return res
     if current and is_newer(str(res.get("tag", "")), current):
         try:
             detail = fetch_release_detail(str(res.get("tag", "")), timeout)
         except Exception:  # noqa: BLE001
             detail = None
         if detail:
+            if detail.get("prerelease"):
+                return fetch_via_api_latest(timeout)
             if detail.get("body"):
                 res["body"] = detail["body"]
             if detail.get("assets"):

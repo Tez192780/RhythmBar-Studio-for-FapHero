@@ -1845,7 +1845,7 @@ class MainWindow(QMainWindow):
 
         task = Task(fetch_latest, parent=self,
                     current=__version__,
-                    etag=str(getattr(self.settings, "update_etag", "") or ""))
+                    etag=self.settings.update_etag, cached_tag=self.settings.update_tag)
         self._update_task = task
         if not auto:
             self.statusBar().showMessage(i18n.tr("正在检查更新…"))
@@ -1856,8 +1856,9 @@ class MainWindow(QMainWindow):
                 self.settings.update_last_success = stamp
                 self.settings.update_last_attempt = stamp
                 self.settings.update_fail_count = 0
-                if res and res.get("etag"):
-                    self.settings.update_etag = str(res["etag"])
+                # API fallback or an empty feed invalidates the previous Atom pair.
+                self.settings.update_tag = str((res or {}).get("tag") or "")
+                self.settings.update_etag = str(res.get("etag") or "") if self.settings.update_tag else ""
             else:
                 self.settings.update_last_attempt = stamp
                 self.settings.update_fail_count = int(
@@ -1871,11 +1872,6 @@ class MainWindow(QMainWindow):
             if not res or res.get("none"):
                 if not auto:
                     self._info("检查更新", "作者还没有发布任何 Release。\n（仓库一直在更新代码，可以关注 commit）")
-                return
-            if res.get("not_modified"):
-                if not auto:
-                    self._info("检查更新", i18n.trf(
-                        "已是最新版（v{ver}）。", ver=__version__))
                 return
             tag = str(res.get("tag", ""))
             if is_newer(tag, __version__):
@@ -1921,7 +1917,7 @@ class MainWindow(QMainWindow):
             body = body[:1000] + "…"
         assets = res.get("assets") or []
         asset = pick_asset([a for a in assets if a.get("url")])
-        download_url = (asset or {}).get("url") or res.get("download_url") or ""
+        download_url = (asset or {}).get("url") or ""
         names = "、".join(a["name"] for a in assets[:5] if a.get("name"))
         if names:
             body += "\n\n" + i18n.trf("发布附件：{names}", names=names)
@@ -1949,7 +1945,7 @@ class MainWindow(QMainWindow):
             import webbrowser
 
             webbrowser.open(download_url or res.get("url") or RELEASES_PAGE)
-        elif clicked is b_page:
+        elif b_page is not None and clicked is b_page:
             import webbrowser
 
             webbrowser.open(res.get("url") or RELEASES_PAGE)

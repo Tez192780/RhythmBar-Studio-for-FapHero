@@ -93,6 +93,7 @@ class AppSettings:
         self.update_snooze_until: float = _as_float(
             g("update_snooze_until", 0.0), 0.0)
         self.update_etag: str = str(g("update_etag", "") or "")
+        self.update_tag: str = str(g("update_tag", "") or "")
         self.last_update_check: float = self.update_last_success   # 旧字段兼容
         self.last_dir: str = str(g("last_dir", os.path.expanduser("~")) or "")
         recent = g("recent", [])
@@ -185,7 +186,8 @@ class AppSettings:
         if "update_snooze_until" in d:
             self.update_snooze_until = _as_float(
                 d.get("update_snooze_until"), self.update_snooze_until)
-        if "update_etag" in d:
+        if "update_etag" in d or "update_tag" in d:
+            self.update_tag = str(d.get("update_tag") or "")
             self.update_etag = str(d.get("update_etag") or "")
         if "last_dir" in d:
             self.last_dir = str(d.get("last_dir") or self.last_dir)
@@ -218,6 +220,7 @@ class AppSettings:
             "update_skip_version": self.update_skip_version,
             "update_snooze_until": float(self.update_snooze_until),
             "update_etag": self.update_etag,
+            "update_tag": self.update_tag,
             "last_dir": self.last_dir,
             "recent": self.recent[:12],
             "show_safe": bool(self.show_safe),
@@ -259,6 +262,7 @@ class AppSettings:
         s.setValue("update_skip_version", self.update_skip_version)
         s.setValue("update_snooze_until", float(self.update_snooze_until))
         s.setValue("update_etag", self.update_etag)
+        s.setValue("update_tag", self.update_tag)
         s.setValue("last_dir", self.last_dir)
         s.setValue("recent", self.recent[:12])
         s.setValue("show_safe", "true" if self.show_safe else "false")
