@@ -944,6 +944,9 @@ _TABLE: dict[str, tuple[str, str]] = {
     "放置音符": ("ノーツを配置", "Place notes"),
     "删除音符": ("ノーツを削除", "Delete notes"),
     "添加音符": ("ノーツを追加", "Add note"),
+    "拖动菱形或色条移动特效点，按住 Alt 可临时关闭吸附。拖动右端调节时长，叠加的特效按比例缩放。": (
+        "ひし形またはバーをドラッグして移動。Alt でスナップを解除し、右端で長さを比例調整できます。",
+        "Drag the diamond or bar to move a cue. Hold Alt to bypass snapping. Drag its right edge to scale all effect durations proportionally."),
     # 编辑、诊断、快捷键与控件提示
     "\n\n请在「导出」面板里换一个目录（例如「视频」或桌面）后重试。": (
         "\n\n「書き出し」で別のフォルダー（ビデオ、デスクトップなど）を選び、再試行してください。", "\n\nChoose a different folder in Export (such as Videos or Desktop) and try again."),

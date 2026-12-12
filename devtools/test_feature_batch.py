@@ -119,7 +119,8 @@ def main() -> int:
     doc.state.selected_effect = -1
     idx = win.panel_effect.create(2500.0)
     check("面板新建特效点", idx == 0 and len(doc.project.effects) == 1, str(idx))
-    check("默认带一条「判定点扩散」", doc.project.effects[0].specs[0].kind == "burst",
+    check("默认带一条「全屏闪白」", doc.project.effects[0].specs[0].kind == "flash"
+          and doc.project.effects[0].specs[0].intensity == 0.3,
           doc.project.effects[0].label())
     n_before = len(doc.project.effects[0].specs)
     win.panel_effect.cb_kind.setCurrentIndex(2)          # 画面震动

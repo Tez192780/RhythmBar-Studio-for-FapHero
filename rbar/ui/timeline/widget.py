@@ -51,6 +51,8 @@ class TimelineWidget(
     clipMoved = Signal()                  # 拖动结束，需要重建混音
     clipSplitRequested = Signal()
     clipDeleteRequested = Signal()
+    effectDragStarted = Signal()
+    effectPreviewChanged = Signal()
     effectSelected = Signal(int)          # 选中特效点的序号（-1 = 无）
     effectCreateRequested = Signal(float)  # 在此时刻新建特效点
 
@@ -73,6 +75,7 @@ class TimelineWidget(
         self._specs: dict = {}
         self._spec = None
         self._spec_clip_id = ""
+        self._effect_drag = None
         self._clip_drag = None
         self._clip_hover = None
         self._snap_guide = None
@@ -201,6 +204,7 @@ class TimelineWidget(
             dx = int(round((self._bg_t0 - st.view_t0) * st.px_per_ms))
             p.drawPixmap(dx, 0, self._bg)
         # 动态层
+        self._draw_effect_cues(p, w)
         self._draw_notes(p, w)
         self._draw_clip_snap_guide(p, h)
         self._draw_range(p, w, h)

@@ -488,6 +488,9 @@ class MainWindow(QMainWindow):
         self.timeline.clipMoved.connect(self._rebuild_media)
         self.timeline.clipSplitRequested.connect(self.split_selected_clip)
         self.timeline.clipDeleteRequested.connect(self.delete_selected_clip)
+        self.timeline.effectDragStarted.connect(self.pause)
+        self.timeline.effectPreviewChanged.connect(self.panel_effect.sync)
+        self.timeline.effectPreviewChanged.connect(self.preview.update)
         self.timeline.effectSelected.connect(self._on_effect_selected)
         self.timeline.effectCreateRequested.connect(self._create_effect_at)
         self.panel_effect.changed.connect(self.on_visual_changed)
@@ -1999,8 +2002,8 @@ class MainWindow(QMainWindow):
             "  右键 = 改类型/量化/删除/从这一点填充（有框选时隐藏“从这一点”）\n"
             "  Ctrl+滚轮 = 缩放；Shift+滚轮 = 平移；中键拖动 = 平移\n\n"
             "【特效轨】\n"
-            "  音符行下面那一行是特效轨。双击空白处新建一个特效点（默认「判定点扩散」，\n"
-            "  就是判定点变白、向两边铺开的那一下），右侧会切到「特效」页。\n"
+            "  双击空白处新建特效点，默认全屏闪白，强度 0.3。拖动菱形或色条移动，Alt 临时关闭吸附。\n"
+            "  拖动右端手柄调时长，多条叠加特效按原时长比例缩放。\n"
             "  一个特效点可以叠多条特效：全屏闪白 / 判定点扩散 / 画面震动 / 发光脉冲 / 横向扫光，\n"
             "  每条都能单独调时长、强度、颜色。预览和导出视频里效果一致。\n\n"
             "【撤销历史】\n"

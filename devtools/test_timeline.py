@@ -8,7 +8,8 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from rbar.doc import Doc
-from rbar.model import MediaClip, Note
+from rbar.model import EffectCue, EffectSpec, MediaClip, Note
+from rbar.ui.panels import EffectPanel
 from rbar.ui.timeline import TimelineWidget, fmt_time
 
 
@@ -46,6 +47,75 @@ class TimelineTest(unittest.TestCase):
         self.doc.state.view_t0 += w.BG_MARGIN / .25
         w.grab()
         self.assertNotEqual(first, w._bg.cacheKey())
+
+    def _effect_point(self, ms, y_offset=0):
+        w = self.widget
+        return QPoint(round(w.ms_to_x(ms)), round(w._fx_top() + w._fx_h() / 2 + y_offset))
+
+    def test_effect_drag_crossing_and_history(self):
+        w, d = self.widget, self.doc
+        first = EffectCue(500)
+        d.project.effects = [first, EffectCue(1000, [EffectSpec('glow', 380, 1.5)])]
+        panel = EffectPanel(d)
+        w.effectSelected.connect(lambda _: panel.refresh())
+        w.effectPreviewChanged.connect(panel.sync)
+        start = self._effect_point(500)
+        QTest.mouseClick(w, Qt.LeftButton, Qt.NoModifier, start)
+        self.assertFalse(d.dirty)
+        QTest.mousePress(w, Qt.LeftButton, Qt.NoModifier, start)
+        for t in (1500, 250, 1250):
+            QTest.mouseMove(w, self._effect_point(t))
+            self.assertEqual(first.t, t)
+            self.assertIs(d.project.effects[d.state.selected_effect], first)
+            self.assertEqual(panel.sp_t.value(), t)
+        QTest.mouseRelease(w, Qt.LeftButton, Qt.NoModifier, self._effect_point(1250))
+        self.assertEqual(d.history_index(), 1)
+        self.assertEqual(d.state.selected_effect, 1)
+        self.assertEqual([c.t for c in d.project.effects], [1000, 1250])
+        d.undo()
+        self.assertEqual(d.state.selected_effect, 0)
+        self.assertEqual([c.t for c in d.project.effects], [500, 1000])
+        d.redo()
+        self.assertEqual(d.state.selected_effect, 1)
+        self.assertEqual(d.project.effects[0].specs[0].intensity, 1.5)
+
+    def test_effect_resize_and_reverse(self):
+        w, d = self.widget, self.doc
+        panel = EffectPanel(d)
+        panel.create(1000)
+        panel.cb_kind.setCurrentIndex(panel.cb_kind.findData('glow'))
+        panel.add_spec()
+        cue = d.project.effects[0]
+        self.assertEqual([x.intensity for x in cue.specs], [.3, .3])
+        w.effectPreviewChanged.connect(panel.sync)
+        before = d.history_index()
+        QTest.mousePress(w, Qt.LeftButton, Qt.NoModifier, self._effect_point(1380, 9))
+        for t in (1760, 900, 1192, 1760):
+            QTest.mouseMove(w, self._effect_point(t, 9))
+            self.assertEqual(cue.dur_ms, max(1, t-1000))
+            self.assertEqual(cue.t, 1000)
+        self.assertEqual([field.value() for field in panel._duration_fields], [400, 760])
+        QTest.mouseRelease(w, Qt.LeftButton, Qt.NoModifier, self._effect_point(1760, 9))
+        self.assertEqual(d.history_index(), before + 1)
+        d.undo()
+        self.assertEqual([x.dur_ms for x in d.project.effects[0].specs], [200, 380])
+        d.redo()
+        self.assertEqual([x.dur_ms for x in d.project.effects[0].specs], [400, 760])
+        panel.create(3000)
+        self.assertEqual(panel.cb_kind.currentData(), 'flash')
+        self.assertEqual(d.project.effects[-1].specs[0].kind, 'flash')
+
+    def test_effect_body_and_narrow_grip(self):
+        w, d = self.widget, self.doc
+        d.project.effects = [EffectCue(500)]
+        start = self._effect_point(600)
+        QTest.mousePress(w, Qt.LeftButton, Qt.NoModifier, start)
+        QTest.mouseRelease(w, Qt.LeftButton, Qt.AltModifier, start + QPoint(21, 0))
+        self.assertEqual(d.project.effects[0].t, 584)
+        self.assertEqual(d.project.effects[0].dur_ms, 200)
+        d.state.px_per_ms = .01
+        self.assertEqual(w._fx_hit(self._effect_point(584)), (0, False))
+        self.assertEqual(w._fx_hit(self._effect_point(784, 10)), (0, True))
 
     def test_clip_drag(self):
         w = self.widget

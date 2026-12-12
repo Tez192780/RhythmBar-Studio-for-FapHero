@@ -354,8 +354,8 @@ class EffectSpec:
     """一条特效：种类 + 时长 + 强度 + 颜色。"""
 
     kind: str = "flash"
-    dur_ms: float = 200.0
-    intensity: float = 1.0
+    dur_ms: float = EFFECT_DEFAULT_DUR["flash"]
+    intensity: float = 0.3
     color: str = "#ffffff"
 
     def label(self) -> str:
@@ -371,6 +371,7 @@ class EffectSpec:
         return EffectSpec(
             kind,
             float(d.get("dur_ms", EFFECT_DEFAULT_DUR.get(kind, 220.0)) or 0.0),
+            # 缺少强度的旧工程仍沿用旧默认值。
             float(d.get("intensity", 1.0) if d.get("intensity") is not None else 1.0),
             str(d.get("color", "#ffffff") or "#ffffff"),
         )

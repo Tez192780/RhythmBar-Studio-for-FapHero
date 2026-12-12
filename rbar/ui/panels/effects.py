@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QSignalBlocker, Signal
 from PySide6.QtWidgets import (
     QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton,
     QVBoxLayout, QWidget,
@@ -30,6 +30,7 @@ class EffectPanel(QWidget):
         self._pend: dict | None = None
         self._pend_label = "编辑特效"
         self._spec_sig: tuple = ()
+        self._duration_fields: list[QDoubleSpinBox] = []
 
         inner = QWidget()
         root = QVBoxLayout(inner)
@@ -78,8 +79,7 @@ class EffectPanel(QWidget):
         sv.addLayout(add)
         root.addWidget(self.box_specs)
 
-        tip = QLabel(tr("特效只在「特效轨」上的特效点处触发；多条特效会叠加播放，"
-                        "导出视频时同样生效。"))
+        tip = QLabel(tr("拖动菱形或色条移动特效点，按住 Alt 可临时关闭吸附。拖动右端调节时长，叠加的特效按比例缩放。"))
         tip.setWordWrap(True)
         tip.setStyleSheet("color:#8b949e;")
         root.addWidget(tip)
@@ -107,7 +107,7 @@ class EffectPanel(QWidget):
     # ------------------------------------------------------------- 撤销
     def _begin_edit(self, label: str) -> None:
         if self._pend is None:
-            self._pend = {"effects": [e.to_dict() for e in self.doc.project.effects]}
+            self._pend = self.doc.effect_snapshot()
         self._pend_label = label
 
     def cancel_edit(self):
@@ -157,6 +157,9 @@ class EffectPanel(QWidget):
             self.sp_t.blockSignals(True)
             self.sp_t.setValue(float(cue.t))
             self.sp_t.blockSignals(False)
+            for field, spec in zip(self._duration_fields, cue.specs):
+                with QSignalBlocker(field):
+                    field.setValue(spec.dur_ms)
         self._refresh_title()
 
     def _refresh_title(self) -> None:
@@ -174,6 +177,7 @@ class EffectPanel(QWidget):
                 t=float(cue.t) / 1000.0, n=len(cue.specs)))
 
     def _rebuild_specs(self, cue) -> None:
+        self._duration_fields.clear()
         _clear_layout(self.spec_box)
         self._spec_sig = self._spec_sig_now()
         if cue is None:
@@ -185,6 +189,7 @@ class EffectPanel(QWidget):
         box = QGroupBox(trf("{n}. {label}", n=i + 1, label=tr(spec.label())))
         f = QFormLayout(box)
         sp_dur = QDoubleSpinBox()
+        self._duration_fields.append(sp_dur)
         sp_dur.setRange(1, 20000)
         sp_dur.setDecimals(0)
         sp_dur.setSuffix(" ms")
@@ -238,7 +243,7 @@ class EffectPanel(QWidget):
         if cue is None:
             return
         kind = self.cb_kind.currentData() or "flash"
-        spec = EffectSpec(kind, float(EFFECT_DEFAULT_DUR.get(kind, 220.0)), 1.0, "#ffffff")
+        spec = EffectSpec(kind, EFFECT_DEFAULT_DUR[kind])
         self.doc.edit("添加特效", lambda: cue.specs.append(spec))
         self.refresh()
         self.changed.emit()
@@ -265,8 +270,9 @@ class EffectPanel(QWidget):
         self.changed.emit()
 
     def create(self, t_ms: float) -> int:
-        """在 t_ms 处新建一个特效点（默认带一条「判定点扩散」）。"""
-        cue = EffectCue(float(t_ms), [EffectSpec("burst", 420.0, 1.0, "#ffffff")])
+        """在 t_ms 处新建一个特效点（默认带一条「全屏闪白」）。"""
+        cue = EffectCue(float(t_ms))
+        self.cb_kind.setCurrentIndex(self.cb_kind.findData("flash"))
 
         def fn():
             self.doc.project.effects.append(cue)
