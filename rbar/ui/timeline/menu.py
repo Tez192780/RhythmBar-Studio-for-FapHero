@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QPoint
 from PySide6.QtWidgets import QMenu
-from ...core import notes
+from ...core import notes, tempo
 from ...i18n import tr, trf
 from ...model import Note
 from .constants import BPM_H, fmt_time
@@ -187,10 +187,6 @@ class TimelineMenu:
             clip = self.doc.project.audio_clip_at(self._pos_ms)
         if clip is None or idx <= 0 or idx >= len(clip.timemap.segments):
             return
-        before = self.doc.snapshot(include_clips=True)
-        segs = list(clip.timemap.segments)
-        segs.pop(idx)
-        clip.timemap.set_segments(segs, clip.timemap.offset_ms)
-        self.doc.commit_external("删除 BPM 段", before)
+        tempo.remove(self.doc, clip, idx)
         self.notesChanged.emit()
         self.update()

@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 )
 from ...doc import Doc
 from ...i18n import tr, trf
-from ...model import BpmSegment
+from ...core import notes, tempo
 from ..widgets import FloatSlider, ColorButton, _scroll, _row
 
 
@@ -268,17 +268,15 @@ class ChartPanel(QWidget):
         except ValueError:
             self.refresh()
             return
-        before = self.doc.snapshot(include_clips=True)
+        source, bpm = segs[i].time_ms, segs[i].bpm
         if col == 0:
             if i == 0:
                 self.refresh()
                 return
-            src = clip.timeline_to_source(val)
-            segs[i].time_ms = max(segs[i - 1].time_ms + 1.0, src)
+            source = max(segs[i - 1].time_ms + 1.0, clip.timeline_to_source(val))
         else:
-            segs[i].bpm = max(1.0, min(1200.0, val))
-        clip.timemap.set_segments(segs, clip.timemap.offset_ms)
-        self.doc.commit_external("修改 BPM", before)
+            bpm = max(1.0, min(1200.0, val))
+        tempo.update(self.doc, clip, i, source, bpm, "修改 BPM")
         self.refresh()
         self.changed.emit()
 
@@ -289,12 +287,7 @@ class ChartPanel(QWidget):
         row = self.table.currentRow()
         if row <= 0:
             return
-        before = self.doc.snapshot(include_clips=True)
-        segs = list(clip.timemap.segments)
-        if 0 <= row < len(segs) and len(segs) > 1:
-            segs.pop(row)
-        clip.timemap.set_segments(segs, clip.timemap.offset_ms)
-        self.doc.commit_external("删除 BPM 段", before)
+        tempo.remove(self.doc, clip, row)
         self.refresh()
         self.changed.emit()
 
@@ -309,10 +302,7 @@ class ChartPanel(QWidget):
                                          cur, 1, 1200, 3)
         if not ok:
             return
-        before = self.doc.snapshot(include_clips=True)
-        off = clip.timemap.offset_ms
-        clip.timemap.set_segments([BpmSegment(off, bpm)], off)
-        self.doc.commit_external("统一 BPM", before)
+        tempo.unify(self.doc, clip, bpm, clip.timemap.offset_ms)
         self.refresh()
         self.changed.emit()
 
@@ -321,8 +311,7 @@ class ChartPanel(QWidget):
         st = self.doc.state
         if clip is None or not st.snap_on:
             return ms
-        src = clip.timeline_to_source(ms)
-        return clip.source_to_timeline(clip.timemap.snap(src, st.snap_divisor))
+        return notes.snap(self.doc.project, ms, st.snap_divisor, clip)
 
     def _apply_offset(self, v: float) -> None:
         if self._loading:

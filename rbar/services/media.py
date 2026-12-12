@@ -19,6 +19,7 @@ PEAK_BUCKETS = 30000
 FILMSTRIP_FPS = 12.0
 FILMSTRIP_MAX_FRAMES = 3000
 
+
 class MediaSession(QObject):
     restored = Signal()
     missingDecoder = Signal()
@@ -196,7 +197,6 @@ class MediaSession(QObject):
         previous = self._spec_cache.copy()
 
         def work(is_cancelled):
-
             def check(*_):
                 if is_cancelled():
                     raise RuntimeError("已取消")
@@ -267,7 +267,16 @@ class MediaSession(QObject):
         self.mix_task.start()
         return size
 
-    def analyze_bpm(self, project: Project, clip: MediaClip, seg, sr):
+    def analyze_bpm(self, project: Project, clip: MediaClip) -> None:
+        got = self.sources.get(clip.path)
+        if got is None:
+            raise ValueError("这段音频还没有解码，等媒体加载完再试。")
+        samples, sr = got
+        s0 = int(clip.src_start_ms / 1000.0 * sr)
+        take = clip.duration_ms or (samples.shape[0] / sr * 1000.0 - clip.src_start_ms)
+        seg = samples[s0: s0 + int(take / 1000.0 * sr)]
+        if seg.size == 0:
+            raise ValueError("这段片段里没有可分析的音频。")
         request = object()
         self.bpm_requests[clip.id] = request
         source = (clip.path, clip.src_start_ms, clip.duration_ms)

@@ -36,9 +36,9 @@ from PySide6.QtWidgets import (
 from .. import APP_NAME, __version__
 from .. import i18n
 from .. import shortcuts
-from ..audio import AudioEngine, FFMPEG_NAME
+from ..audio import DEFAULT_SR, AudioEngine, FFMPEG_NAME
 from ..services.media import MediaSession
-from ..core import clips, notes
+from ..core import clips, notes, tempo
 from ..doc import Doc
 from ..exporter import (check_output_writable, compute_range, estimate_size_mb,
                         export_still)
@@ -48,7 +48,6 @@ from ..services.projects import ProjectStore
 from ..services.export import ExportJob
 from ..tasks import Task
 from ..theme import Theme
-from ..timing import BpmSegment
 from ..updater import PAGE as RELEASES_PAGE, pick_asset
 from .dialogs import BpmSegmentDialog, FillRangeDialog, TapTempoDialog
 from .panels import (ChartPanel, EffectPanel, ExportPanel, HistoryPanel,
@@ -655,24 +654,7 @@ class MainWindow(QMainWindow):
             self.preview.update()
 
     def _push_beats(self) -> None:
-        """把各音频片段的节拍拼起来喂给节拍器；空档没有节拍。"""
-        if not self.doc.project.audio_clips:
-            try:
-                beats = self.doc.project.chart.timemap.grid_lines(
-                    0.0, self.engine.duration_ms or 60000.0, 1.0, limit=None)
-            except Exception:
-                beats = []
-            self.engine.set_beats(beats)
-            return
-        beats: list[float] = []
-        for c in self.doc.project.audio_clips:
-            try:
-                srcs = c.timemap.grid_lines(c.src_start_ms, c.source_end_ms(),
-                                            1.0, limit=None)
-            except Exception:
-                srcs = []
-            beats.extend(c.source_to_timeline(s) for s in srcs)
-        self.engine.set_beats(sorted(beats))
+        self.engine.set_beats(tempo.beats(self.doc.project, self.engine.duration_ms))
 
     def _sync_view_actions(self) -> None:
         """工程/状态切换后把菜单、工具栏、循环勾选框同步到 EditorState。"""
@@ -780,7 +762,7 @@ class MainWindow(QMainWindow):
             return max(0.0, self.engine.position_ms() + self.engine.latency_ms)
         if self._virtual_active:
             return self._virtual_base + self._virtual.elapsed() * self.engine.rate
-        return self.engine._seek_ms
+        return self.engine.seek_position_ms
 
     def toggle_play(self) -> None:
         if self.engine.playing or self.engine.play_pending or self._virtual_active:
@@ -792,7 +774,7 @@ class MainWindow(QMainWindow):
         if self.media.mix_task is not None or self.media.restoring:
             self.statusBar().showMessage("正在准备媒体，请稍后播放", 2000)
             return
-        pos = self.engine._seek_ms
+        pos = self.engine.seek_position_ms
         st = self.doc.state
         if st.loop_on and not (st.loop_a <= pos < st.loop_b):
             pos = st.loop_a
@@ -809,7 +791,7 @@ class MainWindow(QMainWindow):
         if self._virtual_active:
             self._virtual_base = self.position_ms
             self._virtual_active = False
-            self.engine._seek_ms = self._virtual_base     # 下次 play() 从暂停处继续
+            self.engine.seek(self._virtual_base)
             self._on_play_state(False)
 
     def seek(self, ms: float) -> None:
@@ -1060,17 +1042,13 @@ class MainWindow(QMainWindow):
         """Publish clip geometry now; mix/peaks/PCM are prepared off the UI thread."""
         self.pause()
         project = self.doc.project
-        sr = 48000
+        sr = DEFAULT_SR
         size = self.media.prepare_mix(project, sr)
         self._clip_specs = {}
         self.spec = None
         self.timeline.clear_spectrograms()
-        pos = self.position_ms
-        self.engine.clear()
-        self.engine.seek(pos)
-        self.engine.duration_ms = size * 1000.0 / sr
-        self.engine.sr = sr
-        self.engine.path = project.audio_clips[0].path if project.audio_clips else ""
+        path = project.audio_clips[0].path if project.audio_clips else ""
+        self.engine.begin_mix(path, size, sr, self.position_ms)
         self._push_beats()
         self.panel_export.refresh_estimate()
         self.timeline.set_audio(None, self.engine.duration_ms)
@@ -1082,8 +1060,7 @@ class MainWindow(QMainWindow):
         self.timeline.set_clips(self.media.clip_items(project))
 
     def _mix_ready(self, mix, peaks):
-        self.engine.samples = mix
-        self.engine._rebuild()
+        self.engine.install_mix(mix)
         self.timeline.set_audio(peaks, self.engine.duration_ms)
         self.spectrum.set_audio(mix, self.engine.sr)
         self.timeline.set_clips(self.media.clip_items(self.doc.project))
@@ -1344,15 +1321,7 @@ class MainWindow(QMainWindow):
         rows = [(k, self.doc.project.theme.style(k).name) for k in self.doc.project.theme.active_rows()]
         if not rows:
             return
-        # 对话框用“时间轴时间”展示；片段 timemap 平移到总时间轴
-        from ..timing import BpmSegment, TimeMap
-        if clip is not None:
-            tm_ui = TimeMap(
-                [BpmSegment(clip.source_to_timeline(s.time_ms), s.bpm)
-                 for s in clip.timemap.segments],
-                clip.source_to_timeline(clip.timemap.offset_ms))
-        else:
-            tm_ui = chart.timemap
+        tm_ui = tempo.timeline_map(clip) if clip is not None else chart.timemap
         dlg = FillRangeDialog(self, tm_ui, t0, t1, rows, st.current_lane,
                               st.snap_on, st.snap_divisor, dur or t1,
                               locked=locked, state=st)
@@ -1435,12 +1404,7 @@ class MainWindow(QMainWindow):
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         t, bpm = dlg.values()
-        before = self.doc.snapshot(include_clips=True)
-        segs = list(clip.timemap.segments)
-        src = clip.timeline_to_source(t)
-        segs[idx] = BpmSegment(src if idx > 0 else segs[0].time_ms, bpm)
-        clip.timemap.set_segments(segs, clip.timemap.offset_ms)
-        self.doc.commit_external("修改 BPM 段", before)
+        tempo.update(self.doc, clip, idx, clip.timeline_to_source(t), bpm)
         self.on_chart_changed()
         self.panel_chart.refresh()
 
@@ -1458,13 +1422,7 @@ class MainWindow(QMainWindow):
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         t, b = dlg.values()
-        before = self.doc.snapshot(include_clips=True)
-        src = clip.timeline_to_source(t)
-        segs = [s for s in list(clip.timemap.segments)
-                if abs(s.time_ms - src) > 1e-6]
-        segs.append(BpmSegment(src, b))
-        clip.timemap.set_segments(segs, clip.timemap.offset_ms)
-        self.doc.commit_external("添加 BPM 段", before)
+        tempo.insert(self.doc, clip, clip.timeline_to_source(t), b)
         self.on_chart_changed()
         self.panel_chart.refresh()
 
@@ -1482,12 +1440,7 @@ class MainWindow(QMainWindow):
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         bpm = round(dlg.bpm, 3)
-        before = self.doc.snapshot(include_clips=True)
-        segs = [s for s in list(clip.timemap.segments)
-                if abs(s.time_ms - src) > 1e-6]
-        segs.append(BpmSegment(src, bpm))
-        clip.timemap.set_segments(segs, clip.timemap.offset_ms)
-        self.doc.commit_external("Tap 测速", before)
+        tempo.insert(self.doc, clip, src, bpm, "Tap 测速")
         self.on_chart_changed()
         self.panel_chart.refresh()
         self.statusBar().showMessage(i18n.trf("已在片段内插入 {bpm:g} BPM 段", bpm=bpm), 4000)
@@ -1497,19 +1450,12 @@ class MainWindow(QMainWindow):
         if clip is None:
             self._info("先选片段", "先在音频轨点击选中一段音频。")
             return
-        got = self.media.sources.get(clip.path)
-        if got is None:
-            self._info("没有音频", "这段音频还没有解码，等媒体加载完再试。")
-            return
-        samples, sr = got
-        s0 = int(clip.src_start_ms / 1000.0 * sr)
-        take = clip.duration_ms or (samples.shape[0] / sr * 1000.0 - clip.src_start_ms)
-        seg = samples[s0: s0 + int(take / 1000.0 * sr)]
-        if seg.size == 0:
-            self._info("没有音频", "这段片段里没有可分析的音频。")
+        try:
+            self.media.analyze_bpm(self.doc.project, clip)
+        except ValueError as exc:
+            self._info("没有音频", str(exc))
             return
         self.statusBar().showMessage(i18n.tr("正在分析选中片段的 BPM…"))
-        self.media.analyze_bpm(self.doc.project, clip, seg, sr)
 
     def _auto_bpm_done(self, clip, res) -> None:
         bpm, conf, off = res
@@ -1528,18 +1474,10 @@ class MainWindow(QMainWindow):
         if r == QMessageBox.No and not clip.contains_time(self.position_ms):
             self._info("位置不在片段内", "先把当前时间放到选中的音频片段里。")
             return
-        before = self.doc.snapshot(include_clips=True)
-        base_src = clip.src_start_ms
         if r == QMessageBox.Yes:
-            src_off = base_src + off
-            clip.timemap.set_segments([BpmSegment(src_off, bpm)], src_off)
+            tempo.unify(self.doc, clip, bpm, clip.src_start_ms + off, "自动 BPM")
         else:
-            src = clip.timeline_to_source(self.position_ms)
-            segs = [s for s in list(clip.timemap.segments)
-                    if abs(s.time_ms - src) > 1e-6]
-            segs.append(BpmSegment(src, bpm))
-            clip.timemap.set_segments(segs, clip.timemap.offset_ms)
-        self.doc.commit_external("自动 BPM", before)
+            tempo.insert(self.doc, clip, clip.timeline_to_source(self.position_ms), bpm, "自动 BPM")
         self.on_chart_changed()
         self.panel_chart.refresh()
 

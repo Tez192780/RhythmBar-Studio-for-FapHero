@@ -4,7 +4,7 @@ import random
 from pathlib import Path
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from rbar.core import clips, notes
+from rbar.core import clips, notes, tempo
 from rbar.doc import Doc
 from rbar.model import Note, StatSegment, MediaClip
 from rbar.timing import TimeMap, BpmSegment
@@ -116,6 +116,21 @@ class EditingTest(unittest.TestCase):
         self.assertEqual(p.chart.notes[-1].end, 2775)
         d.jump_to_history(1)
         self.assertEqual([n.t for n in p.chart.notes], [100, 200])
+
+    def test_clip_tempo_commands(self):
+        d = Doc()
+        clip = MediaClip(path='music', offset_ms=1000, src_start_ms=500, duration_ms=2000)
+        d.project.clips.append(clip)
+        tempo.insert(d, clip, 1500, 150)
+        tempo.update(d, clip, 1, 1500, 180)
+        self.assertEqual(tempo.timeline_map(clip).bpm_at(2000), 180)
+        self.assertAlmostEqual(tempo.beats(d.project, 0)[3], 2000 + 60000 / 180)
+        tempo.remove(d, clip, 1)
+        self.assertEqual(clip.timemap.bpm_at(1500), 120)
+        tempo.unify(d, clip, 90, 750)
+        self.assertEqual(clip.timemap.ms(0), 750)
+        d.jump_to_history(2)
+        self.assertEqual(d.project.audio_clips[0].timemap.bpm_at(1500), 180)
 
     def test_grid(self):
         tm = TimeMap()

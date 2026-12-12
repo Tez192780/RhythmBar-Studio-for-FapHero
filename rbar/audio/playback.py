@@ -73,6 +73,22 @@ class AudioEngine(QObject):
         self.duration_ms = samples.shape[0] * 1000.0 / sr
         self._rebuild()
 
+    @property
+    def seek_position_ms(self) -> float:
+        return self._seek_ms
+
+    def begin_mix(self, path: str, size: int, sr: int, position_ms: float) -> None:
+        """立即发布新时间范围；旧 PCM 不可在异步混音期间继续播放。"""
+        self.clear()
+        self.seek(position_ms)
+        self.duration_ms = size * 1000.0 / sr
+        self.sr = sr
+        self.path = path
+
+    def install_mix(self, samples: np.ndarray) -> None:
+        self.samples = samples
+        self._rebuild()
+
     def clear(self) -> None:
         self._play_id += 1
         if self._pcm_task is not None:
