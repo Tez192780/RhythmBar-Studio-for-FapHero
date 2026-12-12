@@ -319,6 +319,86 @@ class ExportSettings:
         return base
 
 
+# --------------------------------------------------------------------- 特效
+EFFECT_KINDS = {
+    "flash": "全屏闪白",
+    "burst": "判定点扩散",
+    "shake": "画面震动",
+    "glow": "发光脉冲",
+    "stripe": "横向扫光",
+}
+
+EFFECT_DEFAULT_DUR = {
+    "flash": 200.0,
+    "burst": 420.0,
+    "shake": 320.0,
+    "glow": 380.0,
+    "stripe": 340.0,
+}
+
+
+@dataclass(eq=False)
+class EffectSpec:
+    """一条特效：种类 + 时长 + 强度 + 颜色。"""
+
+    kind: str = "flash"
+    dur_ms: float = 200.0
+    intensity: float = 1.0
+    color: str = "#ffffff"
+
+    def label(self) -> str:
+        return EFFECT_KINDS.get(self.kind, self.kind)
+
+    def to_dict(self) -> dict:
+        return {"kind": self.kind, "dur_ms": round(float(self.dur_ms), 2),
+                "intensity": round(float(self.intensity), 3), "color": self.color}
+
+    @staticmethod
+    def from_dict(d: dict) -> "EffectSpec":
+        kind = str(d.get("kind", "flash") or "flash")
+        return EffectSpec(
+            kind,
+            float(d.get("dur_ms", EFFECT_DEFAULT_DUR.get(kind, 220.0)) or 0.0),
+            float(d.get("intensity", 1.0) if d.get("intensity") is not None else 1.0),
+            str(d.get("color", "#ffffff") or "#ffffff"),
+        )
+
+
+@dataclass(eq=False)
+class EffectCue:
+    """时间轴上的一个特效点，可以叠多条特效。"""
+
+    t: float = 0.0
+    specs: list = field(default_factory=list)
+
+    def __post_init__(self):
+        if not self.specs:
+            self.specs = [EffectSpec()]
+
+    @property
+    def dur_ms(self) -> float:
+        return max([max(1.0, float(s.dur_ms)) for s in self.specs] or [1.0])
+
+    def label(self) -> str:
+        return " + ".join(s.label() for s in self.specs) or "特效"
+
+    def active(self, t_ms: float) -> bool:
+        dt = float(t_ms) - float(self.t)
+        return 0.0 <= dt < self.dur_ms
+
+    def to_dict(self) -> dict:
+        return {"t": round(float(self.t), 3),
+                "specs": [s.to_dict() for s in self.specs]}
+
+    @staticmethod
+    def from_dict(d: dict) -> "EffectCue":
+        cue = EffectCue(float(d.get("t", 0.0) or 0.0), [])
+        specs = [EffectSpec.from_dict(x) for x in (d.get("specs") or []) if isinstance(x, dict)]
+        if specs:
+            cue.specs = specs
+        return cue
+
+
 # --------------------------------------------------------------------- 工程
 @dataclass(eq=False)
 class MediaClip:
@@ -404,11 +484,20 @@ class Project:
         self.theme = Theme()
         self.render = RenderSettings()
         self.export = ExportSettings()
+        self.effects: list[EffectCue] = []   # 特效轨道上的时间点
         self.audio_path: str = ""      # 兼容旧工程：= 第一个音频片段
         self.video_path: str = ""      # 兼容旧工程：= 第一个视频片段
         self.clips: list[MediaClip] = []
         self.audio_duration_ms: float = 0.0
         self.path: str = ""
+
+    # --------------------------------------------------------- 特效辅助
+    def sort_effects(self) -> None:
+        self.effects.sort(key=lambda c: float(c.t))
+
+    def effect_cues_at(self, t_ms: float, pad: float = 0.0) -> list[EffectCue]:
+        return [c for c in self.effects
+                if c.t - pad <= float(t_ms) < c.t + c.dur_ms + pad]
 
     # --------------------------------------------------------- 片段辅助
     @property
@@ -481,11 +570,12 @@ class Project:
     def to_dict(self) -> dict:
         return {
             "app": "rbar",
-            "version": 3,
+            "version": 4,
             "audio_path": self.audio_path,
             "video_path": self.video_path,
             "clips": [c.to_dict() for c in self.clips],
             "chart": self.chart.to_dict(),
+            "effects": [e.to_dict() for e in self.effects],
             "theme": self.theme.to_dict(),
             "render": self.render.to_dict(),
             "export": self.export.to_dict(),
@@ -502,6 +592,9 @@ class Project:
         self.theme = Theme.from_dict(d.get("theme", {}))
         self.render = RenderSettings.from_dict(d.get("render", {}))
         self.export = ExportSettings.from_dict(d.get("export", {}))
+        self.effects = [EffectCue.from_dict(x) for x in (d.get("effects") or [])
+                        if isinstance(x, dict)]
+        self.sort_effects()
         self.audio_path = str(d.get("audio_path", ""))
         self.video_path = str(d.get("video_path", ""))
         raw_clips = d.get("clips") or []
@@ -633,7 +726,13 @@ class Project:
 
 # ------------------------------------------------------------------- 撤销栈
 class UndoStack:
-    """整工程快照式撤销（谱面很小，快照最简单可靠）。"""
+    """整工程快照式撤销（谱面很小，快照最简单可靠）。
+
+    每条记录同时保存「操作前」和「操作后」两份快照：
+    撤销取 before、重做取 after，历史面板再把它们串成一条时间线。
+    这样即使前后两次操作快照的字段范围不同（比如外观 vs 统计分段），
+    回退到的状态也总是当时真正的那份数据。
+    """
 
     def __init__(self, limit: int = 150):
         self.limit = limit
@@ -677,3 +776,35 @@ class UndoStack:
         item = self._redo.pop()
         self._undo.append(item)
         return (item[0], copy.deepcopy(item[2]))
+
+    # ------------------------------------------------------------ 历史面板
+    def history(self) -> list[tuple[str, bool]]:
+        """[(标签, 是否为当前状态), ...]：初始状态 → 各步操作 → 已撤销的重做分支。"""
+        cur = len(self._undo)
+        out: list[tuple[str, bool]] = [("初始状态", cur == 0)]
+        for i, (label, _b, _a) in enumerate(self._undo):
+            out.append((label or "修改", i + 1 == cur))
+        for label, _b, _a in reversed(self._redo):
+            out.append((label or "修改", False))
+        return out
+
+    def current_index(self) -> int:
+        return len(self._undo)
+
+    def jump(self, index: int) -> tuple[str, dict] | None:
+        """跳到历史中的某个状态；返回最终要恢复的快照。"""
+        cur = len(self._undo)
+        if index < 0 or index > cur + len(self._redo) or index == cur:
+            return None
+        state = None
+        if index < cur:
+            for _ in range(cur - index):
+                state = self.undo()
+                if state is None:
+                    break
+        else:
+            for _ in range(index - cur):
+                state = self.redo()
+                if state is None:
+                    break
+        return state

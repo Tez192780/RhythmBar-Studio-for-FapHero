@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
 
 from .. import APP_NAME, __version__
 from .. import i18n
+from .. import shortcuts
 from ..audio import (
     AudioEngine,
     FFMPEG_NAME,
@@ -58,8 +59,8 @@ from ..theme import Theme
 from ..timing import BpmSegment
 from ..updater import PAGE as RELEASES_PAGE, pick_asset
 from .dialogs import BpmSegmentDialog, FillRangeDialog, TapTempoDialog
-from .panels import (ChartPanel, ExportPanel, NoteTypePanel, SettingsPanel,
-                     StatsPanel, StylePanel)
+from .panels import (ChartPanel, EffectPanel, ExportPanel, HistoryPanel,
+                     NoteTypePanel, SettingsPanel, StatsPanel, StylePanel)
 from .score_panel import ScorePanel
 from .preview import PreviewWidget, RefFrameWidget, SpectrumWidget
 from .timeline import TimelineWidget, fmt_time
@@ -201,14 +202,18 @@ class MainWindow(QMainWindow):
         self.panel_stats = StatsPanel(self.doc)
         self.panel_stats.time_provider = lambda: self.position_ms
         self.panel_score = ScorePanel(self.doc)
+        self.panel_effect = EffectPanel(self.doc)
+        self.panel_history = HistoryPanel(self.doc)
         self.panel_export = ExportPanel(self.doc)
         self.panel_settings = SettingsPanel(self.doc, self.settings)
         tabs = QTabWidget()
         tabs.addTab(self.panel_chart, "谱面 / BPM")
         tabs.addTab(self.panel_style, "外观")
+        tabs.addTab(self.panel_effect, "特效")
         tabs.addTab(self.panel_stats, "文字与统计")
         tabs.addTab(self.panel_score, "难度评分")
         tabs.addTab(self.panel_export, "导出")
+        tabs.addTab(self.panel_history, "历史")
         tabs.addTab(self.panel_settings, "设置")
         dock2 = QDockWidget("工程设置", self)
         dock2.setWidget(tabs)
@@ -290,6 +295,8 @@ class MainWindow(QMainWindow):
         a_export = act("导出透明视频…", self.export_dialog, "Ctrl+E")
         a_still = act("导出当前帧 PNG…", self.export_still_dialog, "Ctrl+Shift+E")
         a_quit = act("退出", self.close, "Ctrl+Q")
+        a_style_in = act("导入样式包（.rbarstyle）…", self.import_style_pack)
+        a_style_out = act("导出样式包（.rbarstyle）…", self.export_style_pack)
         for a in (a_new, a_open, a_audio, a_video):
             m_file.addAction(a)
         m_file.addSeparator()
@@ -298,6 +305,9 @@ class MainWindow(QMainWindow):
         m_file.addSeparator()
         m_file.addAction(a_export)
         m_file.addAction(a_still)
+        m_file.addSeparator()
+        m_file.addAction(a_style_in)
+        m_file.addAction(a_style_out)
         m_file.addSeparator()
         self.menu_recent = m_file.addMenu("最近打开")
         m_file.addSeparator()
@@ -374,7 +384,7 @@ class MainWindow(QMainWindow):
 
         m_play = self.menuBar().addMenu("播放")
         m_play.addAction(act("播放 / 暂停（空格）", self.toggle_play))
-        m_play.addAction(act("回到开头 (Home)", lambda: self.seek(0.0), "Home"))
+        m_play.addAction(act("回到开头（Home）", lambda: self.seek(0.0)))
         m_play.addAction(act("设置循环 A / B（L）", self.set_loop_here))
         m_play.addAction(act("清除循环", self.clear_loop))
         m_play.addAction(act("节拍器（M）", lambda: self.chk_meta.toggle()))
@@ -436,6 +446,15 @@ class MainWindow(QMainWindow):
         self.a_redo.setEnabled(False)
         self._refresh_recent()
 
+        # 可自定义快捷键：这些 QAction 的加速键由 rbar.shortcuts 统一管理
+        self._actions: dict[str, QAction] = {
+            "a_new": a_new, "a_open": a_open, "a_audio": a_audio, "a_video": a_video,
+            "a_save": a_save, "a_saveas": a_saveas, "a_export": a_export,
+            "a_still": a_still, "a_quit": a_quit, "a_undo": self.a_undo,
+            "a_redo": self.a_redo, "a_fit": a_fit, "a_check": self.a_check_update,
+        }
+        self._apply_shortcuts()
+
     def _wire(self) -> None:
         self.timeline.seekRequested.connect(self.seek)
         self.timeline.statusMessage.connect(lambda s: self.statusBar().showMessage(s, 2500))
@@ -469,6 +488,7 @@ class MainWindow(QMainWindow):
         self.panel_export.exportRequested.connect(self.export_dialog)
         self.panel_export.stillRequested.connect(self.export_still_dialog)
         self.panel_settings.changed.connect(self.settings_changed)
+        self.panel_settings.customizeRequested.connect(self.customize_shortcuts)
         self.doc.changed.connect(lambda _label: self.refresh_all())
         self.doc.selectionChanged.connect(self.on_selection_changed)
         self.doc.dirtyChanged.connect(self._on_dirty)
@@ -479,6 +499,11 @@ class MainWindow(QMainWindow):
         self.timeline.clipMoved.connect(self._rebuild_media)
         self.timeline.clipSplitRequested.connect(self.split_selected_clip)
         self.timeline.clipDeleteRequested.connect(self.delete_selected_clip)
+        self.timeline.effectSelected.connect(self._on_effect_selected)
+        self.timeline.effectCreateRequested.connect(self._create_effect_at)
+        self.panel_effect.changed.connect(self.on_visual_changed)
+        self.panel_effect.createRequested.connect(
+            lambda: self._create_effect_at(self.position_ms))
         self.doc.audioNeedsReload.connect(self._rebuild_media)
 
     # --------------------------------------------------------- 片段操作
@@ -509,6 +534,18 @@ class MainWindow(QMainWindow):
         else:
             self.statusBar().showMessage(
                 i18n.trf("已选中片段：{name}（无音频）", name=c.label), 3000)
+
+    # --------------------------------------------------------- 特效轨
+    def _on_effect_selected(self, idx: int) -> None:
+        if idx >= 0:
+            self.tabs.setCurrentWidget(self.panel_effect)
+        self.panel_effect.refresh()
+
+    def _create_effect_at(self, ms: float) -> None:
+        self.panel_effect.create(float(ms))
+        self.tabs.setCurrentWidget(self.panel_effect)
+        self.statusBar().showMessage(
+            i18n.trf("已新建特效点 @ {t:.2f}s", t=float(ms) / 1000.0), 2500)
 
     def split_selected_clip(self) -> None:
         c = self._selected_clip()
@@ -640,8 +677,10 @@ class MainWindow(QMainWindow):
         self.panel_types.refresh()
         self.panel_chart.refresh()
         self.panel_style.refresh()
+        self.panel_effect.sync()
         self.panel_export.refresh()
         self.panel_score.refresh()
+        self.panel_history.refresh()
         self.a_undo.setEnabled(self.doc.can_undo())
         self.a_redo.setEnabled(self.doc.can_redo())
         self.timeline.update()
@@ -724,6 +763,28 @@ class MainWindow(QMainWindow):
         self.preview.update()
         self._update_counts()
         self._push_beats()
+
+    def customize_shortcuts(self) -> None:
+        """打开快捷键设置对话框，改完立即生效并写进配置。"""
+        from .. import shortcuts as sc
+        from .dialogs import ShortcutDialog
+        dlg = ShortcutDialog(self, sc.resolve(self.settings.shortcuts))
+        if dlg.exec() != QDialog.Accepted:
+            return
+        mapping = dlg.result_mapping()
+        # 只保存与默认值不同的项，以后默认键位调整了没改过的命令能跟着变
+        self.settings.shortcuts = {
+            cid: spec for cid, spec in mapping.items()
+            if spec and spec != sc.DEFAULTS.get(cid, "")
+        }
+        self.settings.save()
+        self._apply_shortcuts()
+        dup = sc.conflicts(mapping)
+        if dup:
+            self.statusBar().showMessage(
+                i18n.trf("快捷键已保存，但有 {n} 组撞键", n=len(dup)), 4000)
+        else:
+            self.statusBar().showMessage(i18n.tr("快捷键已保存"), 2500)
 
     def settings_changed(self) -> None:
         self.engine.set_latency_ms(self.settings.latency_ms)
@@ -2007,6 +2068,50 @@ class MainWindow(QMainWindow):
         self.doc.project.path = path
         return self.save_project()
 
+    # ------------------------------------------------------------ 样式包
+    def import_style_pack(self) -> None:
+        """导入 .rbarstyle：只替换外观 + 条带参数，谱面和媒体不动。"""
+        from .. import stylepack
+        path, _ = QFileDialog.getOpenFileName(
+            self, i18n.tr("导入样式包"), self.settings.last_dir,
+            f"节奏条样式包 (*{stylepack.STYLE_EXT});;所有文件 (*)")
+        if not path:
+            return
+        try:
+            theme, render, name = stylepack.load_pack(path)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.critical(self, i18n.tr("导入失败"), str(e))
+            return
+        self.settings.remember_dir(path)
+        before = self.doc.snapshot(include_theme=True, include_render=True)
+        self.doc.project.theme = theme
+        self.doc.project.render = render
+        self.doc.commit_external(i18n.tr("导入样式包"), before)
+        self.panel_types.refresh()
+        self.panel_style.refresh()
+        self.on_structure_changed()
+        self.statusBar().showMessage(
+            i18n.trf("已应用样式包：{name}", name=name), 4000)
+
+    def export_style_pack(self) -> None:
+        """把当前外观 + 条带参数存成 .rbarstyle。"""
+        from .. import stylepack
+        default = os.path.join(self.settings.last_dir,
+                               i18n.tr("我的样式") + stylepack.STYLE_EXT)
+        path, _ = QFileDialog.getSaveFileName(
+            self, i18n.tr("导出样式包"), default,
+            f"节奏条样式包 (*{stylepack.STYLE_EXT})")
+        if not path:
+            return
+        try:
+            out = stylepack.save_pack(self.doc.project.theme, self.doc.project.render, path)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.critical(self, i18n.tr("导出失败"), str(e))
+            return
+        self.settings.remember_dir(out)
+        self.statusBar().showMessage(
+            i18n.trf("样式包已保存：{name}", name=os.path.basename(out)), 4000)
+
     @staticmethod
     def _canonical_project_path(path: str) -> str:
         """剥离所有自动保存后缀，返回原始工程路径，防止文件名套娃。"""
@@ -2461,13 +2566,24 @@ class MainWindow(QMainWindow):
             "【时间轴】\n"
             "  右键 = 改类型/量化/删除/从这一点填充（有框选时隐藏“从这一点”）\n"
             "  Ctrl+滚轮 = 缩放；Shift+滚轮 = 平移；中键拖动 = 平移\n\n"
+            "【特效轨】\n"
+            "  音符行下面那一行是特效轨。双击空白处新建一个特效点（默认「判定点扩散」，\n"
+            "  就是判定点变白、向两边铺开的那一下），右侧会切到「特效」页。\n"
+            "  一个特效点可以叠多条特效：全屏闪白 / 判定点扩散 / 画面震动 / 发光脉冲 / 横向扫光，\n"
+            "  每条都能单独调时长、强度、颜色。预览和导出视频里效果一致。\n\n"
+            "【撤销历史】\n"
+            "  右侧「历史」页列出撤销栈里的每一步，点任意一行就能跳过去（前后都行）。\n\n"
+            "【样式包 .rbarstyle】\n"
+            "  文件菜单里可以导出/导入样式包：只有外观与条带参数，套到任何工程上，\n"
+            "  皮肤图也一起打包，方便分享。\n\n"
             "【快捷键】\n"
             "  空格 播放/暂停　F 打点　V/B/R 鼠标模式　Tab 切换模式\n"
             "  Ctrl+Z/Y 撤销/重做　Del 删除音符/片段　Ctrl+K 切分片段\n"
             "  Ctrl+A 全选　Ctrl+C/V 复制/粘贴到鼠标位置　Ctrl+D 向后复制\n"
             "  数字 1~9 切换音符类型　Q/W 上下换行　L 设循环　M 节拍器\n"
             "  Ctrl+0 缩放适应　Ctrl+E 导出视频　Ctrl+Shift+E 导出当前帧 PNG\n"
-            "  Ctrl+Shift+V 导入参考视频　Ctrl+U 检查更新（菜单栏顶上那一项）")
+            "  Ctrl+Shift+V 导入参考视频　Ctrl+U 检查更新（菜单栏顶上那一项）\n"
+            "  以上全部都能在「设置 → 自定义快捷键」里改。")
 
     def open_log_file(self) -> None:
         """打开（或定位）崩溃/启动日志，方便用户反馈问题时附上。"""
@@ -2498,94 +2614,130 @@ class MainWindow(QMainWindow):
         单字母快捷键（V/B/F/数字）故意不做成 QAction 快捷键：
         QAction 会在焦点控件之前吃掉按键，导致在输入框里打不出这些字母。
         """
-        if ev.type() == QEvent.KeyPress and ev.key() == Qt.Key_Tab and ev.modifiers() == Qt.NoModifier:
-            fw = QApplication.focusWidget()
-            if not isinstance(fw, (QLineEdit, QAbstractSpinBox, QComboBox, QTextEdit, QPlainTextEdit)):
-                self.toggle_tool()
-                return True
+        if ev.type() == QEvent.KeyPress and ev.key() == Qt.Key_Tab \
+                and ev.modifiers() == Qt.NoModifier:
+            if self._sc_lookup.get((int(Qt.Key_Tab), 0)) == "cycle_tool":
+                fw = QApplication.focusWidget()
+                if not isinstance(fw, (QLineEdit, QAbstractSpinBox, QComboBox,
+                                       QTextEdit, QPlainTextEdit)):
+                    self.toggle_tool()
+                    return True
         return super().event(ev)
 
-    def keyPressEvent(self, ev) -> None:  # noqa: N802
-        k = ev.key()
-        mods = ev.modifiers()
+    # ------------------------------------------------------ 自定义快捷键
+    def _apply_shortcuts(self) -> None:
+        """把（默认 + 用户覆盖）的键位表同时应用到 QAction 和按键分发表。"""
+        from .. import shortcuts as sc
+        mapping = sc.resolve(self.settings.shortcuts)
+        self._sc = mapping
+        self._sc_lookup: dict[tuple[int, int], str] = {}
+        for cid, spec in mapping.items():
+            key, mod = sc.parse_spec(spec)
+            if key:
+                self._sc_lookup[(int(key), int(mod))] = cid
+        for cid, a in getattr(self, "_actions", {}).items():
+            spec = mapping.get(cid, "")
+            a.setShortcut(QKeySequence(spec) if spec else QKeySequence())
+            a.setShortcutContext(Qt.WindowShortcut)
+
+    def _run_shortcut(self, cid: str, ev=None) -> bool:
+        """执行 KEY_COMMANDS 里的命令；未知命令返回 False。"""
         st = self.doc.state
-        if k == Qt.Key_Space:
-            # 只在焦点不在输入控件上时响应空格，避免在输入框里误触发播放
-            fw = QApplication.focusWidget()
-            if not isinstance(fw, (QLineEdit, QAbstractSpinBox, QComboBox,
-                                   QTextEdit, QPlainTextEdit)):
-                self.toggle_play()
-            return
-        if k == Qt.Key_F and not mods:
+        if cid == "play":
+            self.toggle_play()
+        elif cid == "tap":
             self.tap_note()
-            return
-        if k == Qt.Key_V and not mods:
+        elif cid == "tool_select":
             self.set_tool("select")
-            return
-        if k == Qt.Key_B and not mods:
+        elif cid == "tool_draw":
             self.set_tool("draw")
-            return
-        if k == Qt.Key_R and not mods:
+        elif cid == "tool_range":
             self.set_tool("range")
-            return
-        if k == Qt.Key_Delete or k == Qt.Key_Backspace:
+        elif cid == "cycle_tool":
+            self.toggle_tool()
+        elif cid == "metronome":
+            self.chk_meta.toggle()
+        elif cid == "loop":
+            self.set_loop_here()
+        elif cid == "split_clip":
+            self.split_selected_clip()
+        elif cid == "home":
+            self.seek(0.0)
+        elif cid == "lane_prev":
+            self._step_lane(-1)
+        elif cid == "lane_next":
+            self._step_lane(1)
+        elif cid in ("seek_left", "seek_right"):
+            mods = ev.modifiers() if ev is not None else Qt.NoModifier
+            step = 1000.0 if mods & Qt.ShiftModifier else 50.0
+            d = -step if cid == "seek_left" else step
+            if mods & Qt.ControlModifier:
+                self.nudge_selection(d)
+            else:
+                self.seek(self.position_ms + d)
+        elif cid == "note_up":
+            if self.doc.selection:
+                self.nudge_selection_row(-1)
+        elif cid == "note_down":
+            if self.doc.selection:
+                self.nudge_selection_row(1)
+        elif cid == "delete":
             if self.doc.selection:
                 self.delete_selection()
             elif self._selected_clip() is not None:
                 self.delete_selected_clip()
-            return
-        if k == Qt.Key_K and mods & Qt.ControlModifier:
-            self.split_selected_clip()
-            return
-        if Qt.Key_1 <= k <= Qt.Key_9 and not mods:
-            idx = k - Qt.Key_1
-            rows = self.doc.project.theme.active_rows()
-            if idx < len(rows):
-                st.current_lane = idx
-                self.panel_types.list.setCurrentRow(idx)
-                self.timeline.update()
-            return
-        if k == Qt.Key_Q and not mods:
-            st.current_lane = max(0, st.current_lane - 1)
-            self.panel_types.list.setCurrentRow(st.current_lane)
-            self.timeline.update()
-            return
-        if k == Qt.Key_W and not mods:
-            rows = self.doc.project.theme.active_rows()
-            st.current_lane = min(len(rows) - 1, st.current_lane + 1)
-            self.panel_types.list.setCurrentRow(st.current_lane)
-            self.timeline.update()
-            return
-        if k == Qt.Key_L and not mods:
-            self.set_loop_here()
-            return
-        if k == Qt.Key_M and not mods:
-            self.chk_meta.toggle()
-            return
-        if k == Qt.Key_E and not mods:
-            self.export_dialog()
-            return
-        if k in (Qt.Key_Left, Qt.Key_Right):
-            step = 1000.0 if mods & Qt.ShiftModifier else 50.0
-            if mods & Qt.ControlModifier:
-                self.nudge_selection(-step if k == Qt.Key_Left else step)
-            else:
-                self.seek(self.position_ms + (-step if k == Qt.Key_Left else step))
-            return
-        if k == Qt.Key_Up and self.doc.selection:
-            self.nudge_selection_row(-1)
-            return
-        if k == Qt.Key_Down and self.doc.selection:
-            self.nudge_selection_row(1)
-            return
-        if k == Qt.Key_Home:
-            self.seek(0.0)
-            return
-        if k == Qt.Key_S and not mods:
+        elif cid == "snap":
             st.snap_on = not st.snap_on
             self.panel_chart.refresh()
             self.statusBar().showMessage(
                 i18n.tr("吸附：开") if st.snap_on else i18n.tr("吸附：关"), 1500)
+        else:
+            return False
+        return True
+
+    def _step_lane(self, d: int) -> None:
+        st = self.doc.state
+        rows = self.doc.project.theme.active_rows()
+        if not rows:
+            return
+        st.current_lane = max(0, min(len(rows) - 1, st.current_lane + d))
+        self.panel_types.list.setCurrentRow(st.current_lane)
+        self.timeline.update()
+
+    def keyPressEvent(self, ev) -> None:  # noqa: N802
+        key = int(ev.key())
+        mods = shortcuts.mods_value(ev.modifiers()) & shortcuts.MOD_MASK
+
+        # 数字键 1..9：直接切到第 N 行（行数随工程变化，不适合做成固定键位）
+        if Qt.Key_1 <= key <= Qt.Key_9 and mods == 0:
+            idx = key - int(Qt.Key_1)
+            rows = self.doc.project.theme.active_rows()
+            if idx < len(rows):
+                self.doc.state.current_lane = idx
+                self.panel_types.list.setCurrentRow(idx)
+                self.timeline.update()
+            return
+
+        cid = self._sc_lookup.get((key, mods))
+        if cid is None and mods & shortcuts.MOD_SHIFT \
+                and not mods & (shortcuts.MOD_CTRL | shortcuts.MOD_ALT | shortcuts.MOD_META):
+            # 只是碰巧按着 Shift 打大写字母：回退到不带 Shift 的绑定
+            cid = self._sc_lookup.get((key, 0))
+        if cid is None:
+            super().keyPressEvent(ev)
+            return
+
+        # 焦点在输入控件里时，不吃纯字母/空格之类的裸键，避免打不出字
+        fw = QApplication.focusWidget()
+        typing = isinstance(fw, (QLineEdit, QAbstractSpinBox, QComboBox,
+                                 QTextEdit, QPlainTextEdit))
+        spec = self._sc.get(cid, "")
+        if typing and not any(m in spec for m in ("Ctrl", "Alt", "Meta")):
+            super().keyPressEvent(ev)
+            return
+
+        if self._run_shortcut(cid, ev):
+            ev.accept()
             return
         super().keyPressEvent(ev)
 

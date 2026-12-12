@@ -5,9 +5,11 @@ from __future__ import annotations
 import os
 import uuid
 
-from PySide6.QtCore import QPointF, QRect, QRectF, Qt
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -16,14 +18,18 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
 from ..i18n import tr, trf, translate_tree
 from ..settings import skins_dir
+from .. import shortcuts as sc
 
 
 def _pair(*widgets) -> QWidget:
@@ -644,3 +650,178 @@ class FillRangeDialog(QDialog):
         self._state.fill_beats = float(self.sp_beats.value())
         self._state.fill_ms = float(self.sp_ms.value())
         self._state.fill_alt = self.chk_alt.isChecked()
+
+class ShortcutDialog(QDialog):
+    """自定义快捷键：双击一行后按下新键即可重新绑定。
+
+    返回的 mapping 是「命令 id -> 按键字符串」的完整表；调用方自己挑出与默认值
+    不同的项写进配置，这样以后默认键位调整了，用户没改过的命令能跟着变。
+    """
+
+    def __init__(self, parent, mapping: dict[str, str]):
+        super().__init__(parent)
+        self.setWindowTitle(tr("自定义快捷键"))
+        self.setMinimumSize(600, 640)
+        self._mapping = dict(mapping)
+        self._rows: list[str] = [cid for cid, _l, _k in sc.ALL_COMMANDS]
+        self._rec_row = -1
+
+        lay = QVBoxLayout(self)
+        hint = QLabel(tr("双击一行（或选中后点「修改」），然后按下新的组合键即可；"
+                         "录制时按 Esc 取消、按 Backspace 清除绑定。\n"
+                         "带 ⚠ 标记的是和其它命令撞键的，改完记得看一眼。"))
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color:#8b949e;")
+        lay.addWidget(hint)
+
+        self.tbl = QTableWidget(len(self._rows), 3)
+        self.tbl.setHorizontalHeaderLabels([tr("功能"), tr("按键"), tr("说明")])
+        hh = self.tbl.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.Stretch)
+        hh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.tbl.verticalHeader().setVisible(False)
+        self.tbl.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.tbl.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.tbl.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tbl.cellDoubleClicked.connect(lambda r, _c: self._record(r))
+        lay.addWidget(self.tbl, 1)
+
+        row = QHBoxLayout()
+        self.btn_edit = QPushButton(tr("修改"))
+        self.btn_clear = QPushButton(tr("清除绑定"))
+        self.btn_reset = QPushButton(tr("全部恢复默认"))
+        self.btn_edit.clicked.connect(self._edit_current)
+        self.btn_clear.clicked.connect(self._clear_current)
+        self.btn_reset.clicked.connect(self._reset_all)
+        row.addWidget(self.btn_edit)
+        row.addWidget(self.btn_clear)
+        row.addWidget(self.btn_reset)
+        row.addStretch(1)
+        lay.addLayout(row)
+
+        self.lbl_status = QLabel()
+        self.lbl_status.setStyleSheet("color:#ffd166;")
+        self.lbl_status.setWordWrap(True)
+        lay.addWidget(self.lbl_status)
+
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+        self._fill()
+
+    # ------------------------------------------------------------- 表格
+    def _fill(self) -> None:
+        dups = sc.conflicts(self._mapping)
+        for r, cid in enumerate(self._rows):
+            label = sc.LABELS.get(cid, cid)
+            spec = self._mapping.get(cid, "")
+            key_item = QTableWidgetItem(spec or tr("（未绑定）"))
+            conflict = bool(spec) and spec in dups
+            if conflict:
+                key_item.setText("⚠ " + key_item.text())
+                key_item.setForeground(QColor("#ff8a80"))
+            elif r == self._rec_row:
+                key_item.setText(tr("按下新键…"))
+                key_item.setForeground(QColor("#ffd166"))
+            elif not spec:
+                key_item.setForeground(QColor("#8b949e"))
+            note = ""
+            if cid in {c for c, _l, _k in sc.ACTION_COMMANDS}:
+                note = tr("菜单命令")
+            self.tbl.setItem(r, 0, QTableWidgetItem(label))
+            self.tbl.setItem(r, 1, key_item)
+            self.tbl.setItem(r, 2, QTableWidgetItem(note))
+        if dups:
+            pairs = "；".join(
+                f"{k} → " + ", ".join(sc.LABELS.get(c, c) for c in v)
+                for k, v in dups.items())
+            self.lbl_status.setText(trf("撞键：{pairs}", pairs=pairs))
+        else:
+            self.lbl_status.setText("")
+
+    def _edit_current(self) -> None:
+        r = self.tbl.currentRow()
+        if r < 0:
+            self.tbl.setCurrentCell(0, 0)
+            r = 0
+        self._record(r)
+
+    def _clear_current(self) -> None:
+        r = self.tbl.currentRow()
+        if r < 0:
+            return
+        self._mapping[self._rows[r]] = ""
+        self._fill()
+
+    def _reset_all(self) -> None:
+        self._mapping = dict(sc.DEFAULTS)
+        self._rec_row = -1
+        self._uninstall_filter()
+        self._fill()
+
+    # ------------------------------------------------------------- 录制
+    def _record(self, row: int) -> None:
+        self._rec_row = row
+        self._fill()
+        self.tbl.selectRow(row)
+        self.setFocus(Qt.OtherFocusReason)
+        if QApplication.instance() is not None:
+            QApplication.instance().installEventFilter(self)
+        self.grabKeyboard()
+
+    def _cancel_record(self) -> None:
+        self._rec_row = -1
+        self._uninstall_filter()
+        self.releaseKeyboard()
+        self._fill()
+
+    def _uninstall_filter(self) -> None:
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)
+
+    def _take_key(self, ev) -> bool:
+        """录制中：吃掉按键并写入绑定。返回是否处理了。"""
+        if self._rec_row < 0:
+            return False
+        k = ev.key()
+        if k == Qt.Key_Escape:
+            self._cancel_record()
+            return True
+        if k in (Qt.Key_Backspace, Qt.Key_Delete):
+            self._mapping[self._rows[self._rec_row]] = ""
+            self._cancel_record()
+            return True
+        if k in (Qt.Key_Control, Qt.Key_Shift, Qt.Key_Alt, Qt.Key_Meta):
+            return True                      # 只按了修饰键，继续等
+        spec = sc.event_key_spec(ev)
+        if not spec:
+            return True
+        self._mapping[self._rows[self._rec_row]] = spec
+        self._cancel_record()
+        return True
+
+    def eventFilter(self, obj, ev):  # noqa: N802
+        if self._rec_row >= 0 and ev.type() == QEvent.KeyPress:
+            if self._take_key(ev):
+                return True
+        return super().eventFilter(obj, ev)
+
+    def keyPressEvent(self, ev) -> None:  # noqa: N802
+        if self._take_key(ev):
+            return
+        super().keyPressEvent(ev)
+
+    def accept(self) -> None:
+        self._cancel_record()
+        super().accept()
+
+    def reject(self) -> None:
+        self._cancel_record()
+        super().reject()
+
+    def result_mapping(self) -> dict[str, str]:
+        return dict(self._mapping)

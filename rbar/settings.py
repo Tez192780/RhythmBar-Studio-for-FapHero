@@ -100,6 +100,8 @@ class AppSettings:
         # 外观 / 导出默认值：由 MainWindow 在启动、新建工程、改动外观/导出时写入。
         self.theme: dict | None = None
         self.export: dict | None = None
+        # 自定义快捷键：{命令 id: 按键字符串}，只存与默认值不同的项。
+        self.shortcuts: dict[str, str] = {}
 
         self.config_path = os.path.join(_config_dir(), CONFIG_NAME)
         self._migrate_legacy_config()
@@ -182,6 +184,9 @@ class AppSettings:
             self.theme = d["theme"]
         if isinstance(d.get("export"), dict):
             self.export = d["export"]
+        if isinstance(d.get("shortcuts"), dict):
+            self.shortcuts = {str(k): str(v) for k, v in d["shortcuts"].items()
+                              if isinstance(v, str) and v.strip()}
 
     def _save_file(self) -> None:
         data = {
@@ -208,6 +213,8 @@ class AppSettings:
             data["theme"] = self.theme
         if self.export is not None:
             data["export"] = self.export
+        if self.shortcuts:
+            data["shortcuts"] = dict(self.shortcuts)
         tmp = self.config_path + ".tmp"
         try:
             with open(tmp, "w", encoding="utf-8") as f:
@@ -240,6 +247,7 @@ class AppSettings:
         s.setValue("recent", self.recent[:12])
         s.setValue("show_safe", "true" if self.show_safe else "false")
         s.setValue("geometry", self.geometry)
+        s.setValue("shortcuts", json.dumps(self.shortcuts, ensure_ascii=False))
         s.sync()
         self._save_file()
 

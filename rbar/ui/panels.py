@@ -35,9 +35,10 @@ from PySide6.QtWidgets import (
 
 from ..audio import FFMPEG_NAME
 from ..doc import Doc
-from ..exporter import estimate_size_mb
+from ..exporter import compute_range, estimate_size_mb
 from ..i18n import tr, trf
-from ..model import FORMATS, BpmSegment
+from ..model import (EFFECT_DEFAULT_DUR, EFFECT_KINDS, FORMATS, BpmSegment,
+                     EffectCue, EffectSpec, ExportSettings)
 from .. import segments as segments_io
 from ..theme import (PRESETS, SHAPE_LABELS, SHAPES, FadeSettings, JudgeSegment,
                      NoteStyle, apply_preset)
@@ -162,6 +163,19 @@ def _row(*widgets) -> QWidget:
     for x in widgets:
         lay.addWidget(x)
     return w
+
+
+def _clear_layout(lay) -> None:
+    """清空布局里的所有控件（特效面板每次重建列表用）。"""
+    while lay.count():
+        it = lay.takeAt(0)
+        w = it.widget()
+        if w is not None:
+            w.setParent(None)
+            w.deleteLater()
+        sub = it.layout()
+        if sub is not None:
+            _clear_layout(sub)
 
 # ------------------------------------------------------------------ 音符类型
 class NoteTypePanel(QWidget):
@@ -1703,11 +1717,356 @@ class StylePanel(QWidget):
         self.doc.touch("外观")
         self.changed.emit()
 
+# -------------------------------------------------------------------- 特效
+class EffectPanel(QWidget):
+    """右侧「特效」页：编辑特效轨上当前选中的特效点。
+
+    一个特效点（EffectCue）可以同时挂多条特效（EffectSpec）；
+    「判定点扩散」「全屏闪白」等都在这里配置。
+    """
+
+    changed = Signal()             # 数据已改，时间轴 / 预览需要重画
+    createRequested = Signal()     # 在播放头处新建（主窗口负责统一快照）
+
+    def __init__(self, doc: Doc, parent=None):
+        super().__init__(parent)
+        self.doc = doc
+        self._loading = False
+        self._pend: dict | None = None
+        self._pend_label = "编辑特效"
+        self._spec_sig: tuple = ()
+
+        inner = QWidget()
+        root = QVBoxLayout(inner)
+        root.setContentsMargins(8, 8, 8, 8)
+        root.setSpacing(8)
+
+        self.lbl_title = QLabel()
+        self.lbl_title.setWordWrap(True)
+        self.lbl_title.setStyleSheet("color:#c9a8ff;")
+        root.addWidget(self.lbl_title)
+
+        bar = QHBoxLayout()
+        self.btn_new = QPushButton(tr("在播放头新建"))
+        self.btn_new.clicked.connect(self.createRequested.emit)
+        self.btn_del = QPushButton(tr("删除特效点"))
+        self.btn_del.clicked.connect(self.delete_current)
+        bar.addWidget(self.btn_new)
+        bar.addWidget(self.btn_del)
+        root.addLayout(bar)
+
+        self.box_cue = QGroupBox(tr("特效点"))
+        f = QFormLayout(self.box_cue)
+        self.sp_t = QDoubleSpinBox()
+        self.sp_t.setRange(0, 3600000)
+        self.sp_t.setDecimals(0)
+        self.sp_t.setSuffix(" ms")
+        self.sp_t.valueChanged.connect(self._apply_t)
+        self.sp_t.editingFinished.connect(lambda: self._end_edit(tr("移动特效点")))
+        f.addRow(tr("时间"), self.sp_t)
+        root.addWidget(self.box_cue)
+
+        self.box_specs = QGroupBox(tr("包含的特效"))
+        sv = QVBoxLayout(self.box_specs)
+        sv.setSpacing(6)
+        self.spec_box = QVBoxLayout()
+        self.spec_box.setSpacing(6)
+        sv.addLayout(self.spec_box)
+        add = QHBoxLayout()
+        self.cb_kind = QComboBox()
+        for key, label in EFFECT_KINDS.items():
+            self.cb_kind.addItem(label, key)
+        b_add = QPushButton(tr("添加"))
+        b_add.clicked.connect(self.add_spec)
+        add.addWidget(self.cb_kind, 1)
+        add.addWidget(b_add)
+        sv.addLayout(add)
+        root.addWidget(self.box_specs)
+
+        tip = QLabel(tr("特效只在「特效轨」上的特效点处触发；多条特效会叠加播放，"
+                        "导出视频时同样生效。"))
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color:#8b949e;")
+        root.addWidget(tip)
+        root.addStretch(1)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(_scroll(inner))
+        self.refresh()
+
+    # ------------------------------------------------------------- 基础
+    def _cue(self):
+        cues = self.doc.project.effects
+        idx = int(getattr(self.doc.state, "selected_effect", -1))
+        if 0 <= idx < len(cues):
+            return cues[idx]
+        return None
+
+    def _spec_sig_now(self) -> tuple:
+        cue = self._cue()
+        if cue is None:
+            return ()
+        return tuple((s.kind, id(s)) for s in cue.specs)
+
+    # ------------------------------------------------------------- 撤销
+    def _begin_edit(self, label: str) -> None:
+        if self._pend is None:
+            self._pend = self.doc.snapshot()
+        self._pend_label = label
+
+    def _end_edit(self, label: str = "") -> None:
+        if self._pend is None:
+            return
+        before, self._pend = self._pend, None
+        self.doc.commit_external(label or self._pend_label, before)
+        self.changed.emit()
+
+    def _live(self) -> None:
+        """改参数：只标脏 + 通知重画，不产生撤销步（松手时由 _end_edit 收尾）。"""
+        if self._pend is None:
+            self._begin_edit(tr("编辑特效"))
+        self.doc.touch(tr("编辑特效"))
+        self.changed.emit()
+        self._refresh_title()
+
+    # ------------------------------------------------------------- 刷新
+    def refresh(self) -> None:
+        """完整重建（切换选中特效点 / 结构变化时）。"""
+        self._loading = True
+        cue = self._cue()
+        cues = self.doc.project.effects
+        has = cue is not None
+        self.btn_del.setEnabled(has)
+        self.box_cue.setEnabled(has)
+        self.box_specs.setEnabled(has)
+        if cue is not None:
+            self.sp_t.blockSignals(True)
+            self.sp_t.setValue(float(cue.t))
+            self.sp_t.blockSignals(False)
+        self._rebuild_specs(cue)
+        self._loading = False
+        self._refresh_title()
+
+    def sync(self) -> None:
+        """轻量同步：只在特效列表结构变了时才重建控件。"""
+        cue = self._cue()
+        if self._spec_sig_now() != self._spec_sig:
+            self.refresh()
+            return
+        if cue is not None:
+            self.sp_t.blockSignals(True)
+            self.sp_t.setValue(float(cue.t))
+            self.sp_t.blockSignals(False)
+        self._refresh_title()
+
+    def _refresh_title(self) -> None:
+        cue = self._cue()
+        cues = self.doc.project.effects
+        self.btn_del.setEnabled(cue is not None)
+        if cue is None:
+            self.lbl_title.setText(
+                trf("未选中特效点（工程里共 {n} 个）。双击时间轴「特效轨」空白处新建。",
+                    n=len(cues)))
+            return
+        self.lbl_title.setText(
+            trf("特效点 #{i} @ {t:.2f}s · {n} 条特效",
+                i=int(self.doc.state.selected_effect) + 1,
+                t=float(cue.t) / 1000.0, n=len(cue.specs)))
+
+    def _rebuild_specs(self, cue) -> None:
+        _clear_layout(self.spec_box)
+        self._spec_sig = self._spec_sig_now()
+        if cue is None:
+            return
+        for i, spec in enumerate(list(cue.specs)):
+            self.spec_box.addWidget(self._spec_widget(cue, i, spec))
+
+    def _spec_widget(self, cue, i: int, spec) -> QWidget:
+        box = QGroupBox(trf("{n}. {label}", n=i + 1, label=spec.label()))
+        f = QFormLayout(box)
+        sp_dur = QDoubleSpinBox()
+        sp_dur.setRange(1, 20000)
+        sp_dur.setDecimals(0)
+        sp_dur.setSuffix(" ms")
+        sp_dur.setValue(float(spec.dur_ms))
+        sp_dur.valueChanged.connect(lambda v, s=spec: self._set_spec(s, "dur_ms", float(v)))
+        sp_dur.editingFinished.connect(lambda: self._end_edit(tr("修改特效时长")))
+        sp_int = QDoubleSpinBox()
+        sp_int.setRange(0.0, 3.0)
+        sp_int.setSingleStep(0.05)
+        sp_int.setDecimals(2)
+        sp_int.setValue(float(spec.intensity))
+        sp_int.valueChanged.connect(lambda v, s=spec: self._set_spec(s, "intensity", float(v)))
+        sp_int.editingFinished.connect(lambda: self._end_edit(tr("修改特效强度")))
+        cb_color = ColorButton(spec.color)
+        cb_color.colorChanged.connect(
+            lambda c, s=spec: self._set_spec(s, "color", str(c), one_shot=True))
+        b_del = QPushButton(tr("移除"))
+        b_del.clicked.connect(lambda *_, s=spec: self.remove_spec(s))
+        f.addRow(tr("时长"), sp_dur)
+        f.addRow(tr("强度"), sp_int)
+        f.addRow(tr("颜色"), _row(cb_color, b_del))
+        return box
+
+    # ------------------------------------------------------------- 编辑
+    def _apply_t(self, *_) -> None:
+        if self._loading:
+            return
+        cue = self._cue()
+        if cue is None:
+            return
+        cue.t = float(self.sp_t.value())
+        self.doc.project.sort_effects()
+        self.doc.state.selected_effect = self.doc.project.effects.index(cue)
+        self._live()
+
+    def _set_spec(self, spec, attr: str, value, one_shot: bool = False) -> None:
+        if self._loading:
+            return
+        if one_shot:
+            self.doc.edit(tr("修改特效参数"),
+                          lambda: setattr(spec, attr, value))
+            self.changed.emit()
+            return
+        setattr(spec, attr, value)
+        self._live()
+
+    def add_spec(self) -> None:
+        cue = self._cue()
+        if cue is None:
+            return
+        kind = self.cb_kind.currentData() or "flash"
+        spec = EffectSpec(kind, float(EFFECT_DEFAULT_DUR.get(kind, 220.0)), 1.0, "#ffffff")
+        self.doc.edit(tr("添加特效"), lambda: cue.specs.append(spec))
+        self.refresh()
+        self.changed.emit()
+
+    def remove_spec(self, spec) -> None:
+        cue = self._cue()
+        if cue is None or len(cue.specs) <= 1:
+            return
+        self.doc.edit(tr("移除特效"), lambda: cue.specs.remove(spec))
+        self.refresh()
+        self.changed.emit()
+
+    def delete_current(self) -> None:
+        cue = self._cue()
+        if cue is None:
+            return
+        def fn():
+            if cue in self.doc.project.effects:
+                self.doc.project.effects.remove(cue)
+            self.doc.state.selected_effect = min(
+                int(self.doc.state.selected_effect), len(self.doc.project.effects) - 1)
+        self.doc.edit(tr("删除特效点"), fn)
+        self.refresh()
+        self.changed.emit()
+
+    def create(self, t_ms: float) -> int:
+        """在 t_ms 处新建一个特效点（默认带一条「判定点扩散」）。"""
+        cue = EffectCue(float(t_ms), [EffectSpec("burst", 420.0, 1.0, "#ffffff")])
+
+        def fn():
+            self.doc.project.effects.append(cue)
+            self.doc.project.sort_effects()
+            self.doc.state.selected_effect = self.doc.project.effects.index(cue)
+        self.doc.edit(tr("新建特效点"), fn)
+        self.refresh()
+        self.changed.emit()
+        return int(self.doc.state.selected_effect)
+
+
+# ------------------------------------------------------------- 撤销历史
+class HistoryPanel(QWidget):
+    """右侧「历史」页：列出撤销栈的全部状态，点一下即可跳转。"""
+
+    def __init__(self, doc: Doc, parent=None):
+        super().__init__(parent)
+        self.doc = doc
+        self._loading = False
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(6)
+
+        bar = QHBoxLayout()
+        self.btn_undo = QPushButton(tr("撤销"))
+        self.btn_redo = QPushButton(tr("重做"))
+        self.btn_undo.clicked.connect(self._undo)
+        self.btn_redo.clicked.connect(self._redo)
+        bar.addWidget(self.btn_undo)
+        bar.addWidget(self.btn_redo)
+        bar.addStretch(1)
+        lay.addLayout(bar)
+
+        self.lst = QListWidget()
+        self.lst.setAlternatingRowColors(True)
+        self.lst.itemClicked.connect(self._jump)
+        lay.addWidget(self.lst, 1)
+
+        self.lbl = QLabel()
+        self.lbl.setWordWrap(True)
+        self.lbl.setStyleSheet("color:#8b949e;")
+        lay.addWidget(self.lbl)
+
+        self.refresh()
+
+    def _undo(self) -> None:
+        self.doc.undo()
+
+    def _redo(self) -> None:
+        self.doc.redo()
+
+    def _jump(self, item) -> None:
+        if self._loading or item is None:
+            return
+        self.doc.jump_to_history(self.lst.row(item))
+
+    def refresh(self) -> None:
+        self._loading = True
+        try:
+            hist = self.doc.history()
+            cur = int(self.doc.history_index())
+            self.lst.clear()
+            for i, (label, is_cur) in enumerate(hist):
+                it = QListWidgetItem(f"{i}. {label}")
+                if is_cur:
+                    it.setBackground(QColor("#2b3a55"))
+                    it.setForeground(QColor("#ffd166"))
+                    f = it.font()
+                    f.setBold(True)
+                    it.setFont(f)
+                self.lst.addItem(it)
+            if 0 <= cur < self.lst.count():
+                self.lst.setCurrentRow(cur)
+                self.lst.scrollToItem(self.lst.item(cur))
+            self.lbl.setText(trf("共 {n} 个状态，当前第 {i} 个；点击任意一行跳过去。",
+                                 n=len(hist), i=cur))
+            self.btn_undo.setEnabled(self.doc.can_undo())
+            self.btn_redo.setEnabled(self.doc.can_redo())
+        finally:
+            self._loading = False
+
+
 # -------------------------------------------------------------------- 导出
 class ExportPanel(QWidget):
+    """导出设置：预设 → 格式 → 画面 → 时间范围 → 输出，并实时给体积估算。"""
+
     exportRequested = Signal()
     stillRequested = Signal()
     changed = Signal()
+
+    # 一键预设：(显示名, 宽, 高, 帧率)
+    PRESETS = [
+        ("节奏条 1080p", 1920, 120, 60),
+        ("节奏条 4K", 3840, 240, 60),
+        ("细条 720p", 1280, 80, 60),
+        ("整帧 1080p", 1920, 1080, 60),
+        ("竖屏 1080×1920", 1080, 1920, 60),
+    ]
+
+    # 带透明通道的封装
+    ALPHA_FORMATS = ("mov_prores", "mov_qtrle", "webm_vp9", "webm_vp8", "png_seq")
 
     def __init__(self, doc: Doc, parent=None):
         super().__init__(parent)
@@ -1719,32 +2078,57 @@ class ExportPanel(QWidget):
         root.setContentsMargins(8, 8, 8, 8)
         root.setSpacing(8)
 
+        # ---------------------------------------------------------- 快捷预设
+        box0 = QGroupBox("快捷预设")
+        v0 = QVBoxLayout(box0)
+        v0.setSpacing(4)
+        grid = QHBoxLayout()
+        grid.setSpacing(4)
+        for name, w, h, fps in self.PRESETS:
+            b = QPushButton(name)
+            b.setToolTip(trf("{w}×{h} @ {fps}fps", w=w, h=h, fps=fps))
+            b.clicked.connect(
+                lambda _=False, a=w, c=h, f=fps: self._apply_preset(a, c, f))
+            grid.addWidget(b)
+        v0.addLayout(grid)
+        tip0 = QLabel(tr("点一下就套用尺寸与帧率；帧率越高文件越大，卡点条一般 60fps 足够顺。"))
+        tip0.setWordWrap(True)
+        tip0.setStyleSheet("color:#8b949e;")
+        v0.addWidget(tip0)
+        root.addWidget(box0)
+
+        # ---------------------------------------------------------- 格式
         box = QGroupBox("格式")
         f = QFormLayout(box)
         self.cb_fmt = QComboBox()
         for key, label in FORMATS.items():
             self.cb_fmt.addItem(label, key)
         self.cb_fmt.currentIndexChanged.connect(self._apply)
+        self.lbl_alpha = QLabel()
+        self.lbl_alpha.setWordWrap(True)
         self.cb_quality = QComboBox()
-        self.cb_quality.addItem("快速（体积大/快）", "fast")
-        self.cb_quality.addItem("标准", "balanced")
-        self.cb_quality.addItem("高质量（慢）", "high")
+        self.cb_quality.addItem(tr("快速（体积大 / 快）"), "fast")
+        self.cb_quality.addItem(tr("标准"), "balanced")
+        self.cb_quality.addItem(tr("高质量（慢）"), "high")
+        self.cb_quality.setToolTip(tr("只对 VP9 / VP8 / MP4 这类有损编码有效"))
         self.cb_quality.currentIndexChanged.connect(self._apply)
         self.sp_fps = QSpinBox()
         self.sp_fps.setRange(1, 240)
-        self.sp_fps.setToolTip("60fps 的文件体积约为 30fps 的 2 倍；节奏条一般 30fps 就够")
+        self.sp_fps.setToolTip(tr("60fps 的文件体积约为 30fps 的 2 倍；节奏条一般 30fps 就够"))
         self.sp_fps.valueChanged.connect(self._apply)
-        f.addRow("封装 / 编码", self.cb_fmt)
-        f.addRow("质量", self.cb_quality)
-        f.addRow("帧率", self.sp_fps)
+        f.addRow(tr("封装 / 编码"), self.cb_fmt)
+        f.addRow("", self.lbl_alpha)
+        f.addRow(tr("质量"), self.cb_quality)
+        f.addRow(tr("帧率"), self.sp_fps)
         root.addWidget(box)
 
+        # ---------------------------------------------------------- 画面
         box2 = QGroupBox("画面")
         f2 = QFormLayout(box2)
         self.cb_size = QComboBox()
         for w, h in ((1920, 120), (2560, 160), (1280, 80), (3840, 240), (1920, 1080)):
             self.cb_size.addItem(f"{w}×{h}", (w, h))
-        self.cb_size.addItem("自定义", None)
+        self.cb_size.addItem(tr("自定义"), None)
         self.cb_size.currentIndexChanged.connect(self._on_size_changed)
         self.sp_w = QSpinBox()
         self.sp_w.setRange(16, 7680)
@@ -1755,27 +2139,29 @@ class ExportPanel(QWidget):
         self.sp_h.setSingleStep(2)
         self.sp_h.valueChanged.connect(self._apply)
         self.cb_ss = QComboBox()
-        for s, label in ((1, "1× 快"), (2, "2× 抗锯齿（推荐）"), (3, "3× 最锐利")):
+        for s, label in ((1, tr("1× 快")), (2, tr("2× 抗锯齿（推荐）")), (3, tr("3× 最锐利"))):
             self.cb_ss.addItem(label, s)
+        self.cb_ss.setToolTip(tr("导出时按倍数放大再缩回，边缘更干净；3× 明显更慢"))
         self.cb_ss.currentIndexChanged.connect(self._apply)
         self.cb_valign = QComboBox()
-        self.cb_valign.addItem("居中", "center")
-        self.cb_valign.addItem("靠上", "top")
-        self.cb_valign.addItem("靠下", "bottom")
-        self.cb_valign.setToolTip("导出整帧（比如 1920×1080）时，条带放在画面的哪个位置")
+        self.cb_valign.addItem(tr("居中"), "center")
+        self.cb_valign.addItem(tr("靠上"), "top")
+        self.cb_valign.addItem(tr("靠下"), "bottom")
+        self.cb_valign.setToolTip(tr("导出整帧（比如 1920×1080）时，条带放在画面的哪个位置"))
         self.cb_valign.currentIndexChanged.connect(self._apply)
-        f2.addRow("尺寸预设", self.cb_size)
-        f2.addRow("宽 × 高", _row(self.sp_w, QLabel("×"), self.sp_h))
-        f2.addRow("超采样", self.cb_ss)
-        f2.addRow("条带位置", self.cb_valign)
+        f2.addRow(tr("尺寸预设"), self.cb_size)
+        f2.addRow(tr("宽 × 高"), _row(self.sp_w, QLabel("×"), self.sp_h))
+        f2.addRow(tr("超采样"), self.cb_ss)
+        f2.addRow(tr("条带位置"), self.cb_valign)
         root.addWidget(box2)
 
+        # ------------------------------------------------------ 时间范围
         box3 = QGroupBox("时间范围")
         f3 = QFormLayout(box3)
         self.cb_range = QComboBox()
-        self.cb_range.addItem("整首音频", "song")
-        self.cb_range.addItem("从第一个音符到最后一个音符", "notes")
-        self.cb_range.addItem("自定义区间", "custom")
+        self.cb_range.addItem(tr("整首音频"), "song")
+        self.cb_range.addItem(tr("从第一个音符到最后一个音符"), "notes")
+        self.cb_range.addItem(tr("自定义区间"), "custom")
         self.cb_range.currentIndexChanged.connect(self._apply)
         self.sp_start = QDoubleSpinBox()
         self.sp_start.setRange(0, 3600000)
@@ -1791,12 +2177,14 @@ class ExportPanel(QWidget):
         self.sp_pad.setRange(0, 20000)
         self.sp_pad.setDecimals(0)
         self.sp_pad.setSuffix(" ms")
+        self.sp_pad.setToolTip(tr("最后一个音符之后再多留一点，剪辑时不容易切断"))
         self.sp_pad.valueChanged.connect(self._apply)
-        f3.addRow("范围", self.cb_range)
-        f3.addRow("起点 / 终点", _row(self.sp_start, self.sp_end))
-        f3.addRow("末尾留白", self.sp_pad)
+        f3.addRow(tr("范围"), self.cb_range)
+        f3.addRow(tr("起点 / 终点"), _row(self.sp_start, self.sp_end))
+        f3.addRow(tr("末尾留白"), self.sp_pad)
         root.addWidget(box3)
 
+        # ---------------------------------------------------------- 输出
         box4 = QGroupBox("输出")
         f4 = QFormLayout(box4)
         self.ed_out = QLineEdit()
@@ -1804,21 +2192,30 @@ class ExportPanel(QWidget):
         b_browse = QPushButton("…")
         b_browse.setFixedWidth(30)
         b_browse.clicked.connect(self._browse)
-        f4.addRow("文件", _row(self.ed_out, b_browse))
-        self.chk_open = QCheckBox("完成后打开所在文件夹")
+        f4.addRow(tr("文件"), _row(self.ed_out, b_browse))
+        self.chk_open = QCheckBox(tr("完成后打开所在文件夹"))
         self.chk_open.toggled.connect(self._apply)
         f4.addRow("", self.chk_open)
         root.addWidget(box4)
 
         row = QHBoxLayout()
-        self.btn_export = QPushButton("导出视频")
+        self.btn_export = QPushButton(tr("导出视频"))
         self.btn_export.setMinimumHeight(34)
         self.btn_export.clicked.connect(self.exportRequested.emit)
-        b_still = QPushButton("导出当前帧 PNG")
+        b_still = QPushButton(tr("导出当前帧 PNG"))
         b_still.clicked.connect(self.stillRequested.emit)
+        b_reset = QPushButton(tr("恢复默认"))
+        b_reset.setToolTip(tr("只重置格式与画面参数，输出路径保留"))
+        b_reset.clicked.connect(self.reset_defaults)
         row.addWidget(self.btn_export, 2)
         row.addWidget(b_still, 1)
+        row.addWidget(b_reset, 1)
         root.addLayout(row)
+
+        self.lbl_estimate = QLabel()
+        self.lbl_estimate.setWordWrap(True)
+        self.lbl_estimate.setStyleSheet("color:#ffd166;")
+        root.addWidget(self.lbl_estimate)
 
         self.lbl_hint = QLabel()
         self.lbl_hint.setWordWrap(True)
@@ -1831,6 +2228,31 @@ class ExportPanel(QWidget):
         lay.addWidget(_scroll(inner))
         self.refresh()
 
+    # ------------------------------------------------------------- 预设
+    def _apply_preset(self, w: int, h: int, fps: int) -> None:
+        if self._loading:
+            return
+        ex = self.doc.project.export
+        ex.width, ex.height, ex.fps = int(w), int(h), int(fps)
+        self._custom_size = False
+        self.refresh()
+        self.changed.emit()
+
+    def reset_defaults(self) -> None:
+        """恢复导出默认值（输出路径保留）。"""
+        if self._loading:
+            return
+        ex = self.doc.project.export
+        d = ExportSettings()
+        keep_out, keep_open = ex.output, ex.open_after
+        for k, v in d.to_dict().items():
+            setattr(ex, k, v)
+        ex.output, ex.open_after = keep_out, keep_open
+        self._custom_size = False
+        self.refresh()
+        self.changed.emit()
+
+    # ------------------------------------------------------------- 尺寸
     def _on_size_changed(self, *_) -> None:
         if self._loading:
             return
@@ -1846,6 +2268,7 @@ class ExportPanel(QWidget):
         """切换工程时重新按工程尺寸匹配预设/自定义。"""
         self._custom_size = False
 
+    # ------------------------------------------------------------- 刷新
     def refresh(self) -> None:
         self._loading = True
         ex = self.doc.project.export
@@ -1884,25 +2307,58 @@ class ExportPanel(QWidget):
         self.ed_out.setText(ex.output)
         self.chk_open.setChecked(bool(ex.open_after))
         self._loading = False
+        self._sync_enabled()
         self._hint()
+
+    def _sync_enabled(self) -> None:
+        """按封装类型禁用没意义的选项。"""
+        ex = self.doc.project.export
+        has_alpha = ex.fmt in self.ALPHA_FORMATS
+        self.lbl_alpha.setText(
+            tr("带透明通道：导入剪辑软件后直接叠在画面上") if has_alpha
+            else tr("无透明通道：导入后把混合模式设为「滤色 / 变亮」去掉黑底"))
+        self.lbl_alpha.setStyleSheet("color:#8ab4f8;" if has_alpha else "color:#ffb86b;")
+        self.cb_quality.setEnabled(ex.fmt not in ("png_seq", "mov_prores", "mov_qtrle"))
+        # 条带位置只在“整帧导出”时有意义（画布比条带本身高很多）
+        full_frame = float(ex.height) > max(240.0, float(ex.width) * 0.25)
+        self.cb_valign.setEnabled(full_frame)
+        is_custom = ex.range_mode == "custom"
+        self.sp_start.setEnabled(is_custom)
+        self.sp_end.setEnabled(is_custom)
+        self.sp_pad.setEnabled(not is_custom)
+
+    def _duration_ms(self) -> float:
+        ex = self.doc.project.export
+        if ex.range_mode == "custom" and ex.t_end > ex.t_start:
+            return max(0.0, float(ex.t_end) - float(ex.t_start))
+        audio = 0.0
+        for c in self.doc.project.clips:
+            try:
+                audio = max(audio, float(c.end_ms()))
+            except Exception:
+                pass
+        lo, hi = compute_range(self.doc.project, audio)
+        return max(0.0, hi - lo)
 
     def _hint(self) -> None:
         ex = self.doc.project.export
         f = ex.fmt
         tips = {
-            "mov_prores": "ProRes 4444：PR / AE / 达芬奇 直接拖进去就有透明通道，体积很大。",
-            "mov_qtrle": "QuickTime 动画：剪映等软件兼容好，纯色图形体积中等，推荐先用这个。",
-            "webm_vp9": "VP9 alpha：体积最小（约为 qtrle 的 1/15），Chrome / 部分剪辑软件支持；导入前先试一下。",
-            "webm_vp8": "VP8 alpha：兼容老一点的解码器，体积比 VP9 稍大。",
-            "png_seq": "PNG 序列：绝对不会翻车，配合「导入序列」使用，体积很大。",
-            "mp4_black": "黑底 MP4：没有透明通道，在剪辑软件里把混合模式设为「滤色 / 变亮」即可去掉黑底，体积小。",
+            "mov_prores": tr("ProRes 4444：PR / AE / 达芬奇 直接拖进去就有透明通道，体积很大。"),
+            "mov_qtrle": tr("QuickTime 动画：剪映等软件兼容好，纯色图形体积中等，推荐先用这个。"),
+            "webm_vp9": tr("VP9 alpha：体积最小（约为 qtrle 的 1/15），Chrome / 部分剪辑软件支持；导入前先试一下。"),
+            "webm_vp8": tr("VP8 alpha：兼容老一点的解码器，体积比 VP9 稍大。"),
+            "png_seq": tr("PNG 序列：绝对不会翻车，配合「导入序列」使用，体积很大。"),
+            "mp4_black": tr("黑底 MP4：没有透明通道，在剪辑软件里把混合模式设为「滤色 / 变亮」即可去掉黑底，体积小。"),
         }
-        est = estimate_size_mb(f, ex.width, ex.height, int(ex.fps) * 60)
-        self.lbl_hint.setText(
-            tr(tips.get(f, ""))
-            + "\n"
-            + trf("粗略体积：约 {size:.0f} MB/分钟（{w}×{h}@{fps}fps；内容不同会有差异）",
-                  size=est, w=ex.width, h=ex.height, fps=ex.fps))
+        self.lbl_hint.setText(tips.get(f, ""))
+        dur = self._duration_ms()
+        frames = max(1, int(dur / 1000.0 * max(1, int(ex.fps))))
+        est = estimate_size_mb(f, ex.width, ex.height, frames)
+        self.lbl_estimate.setText(trf(
+            "预计 {dur:.1f}s · {frames} 帧 · 约 {size:.0f} MB（{w}×{h}@{fps}fps，内容不同会有差异）",
+            dur=dur / 1000.0, frames=frames, size=est,
+            w=ex.width, h=ex.height, fps=ex.fps))
 
     def _browse(self) -> None:
         ex = self.doc.project.export
@@ -1913,7 +2369,8 @@ class ExportPanel(QWidget):
         else:
             ext = {"mov_prores": "mov", "mov_qtrle": "mov", "webm_vp9": "webm",
                    "webm_vp8": "webm", "mp4_black": "mp4"}.get(ex.fmt, "mov")
-            path, _ = QFileDialog.getSaveFileName(self, tr("导出为"), self.ed_out.text() or f"bar.{ext}",
+            path, _ = QFileDialog.getSaveFileName(self, tr("导出为"),
+                                                  self.ed_out.text() or f"bar.{ext}",
                                                   f"*.{ext}")
             if path:
                 self.ed_out.setText(path)
@@ -1941,6 +2398,7 @@ class ExportPanel(QWidget):
         ex.padding_ms = float(self.sp_pad.value())
         ex.output = self.ed_out.text()
         ex.open_after = self.chk_open.isChecked()
+        self._sync_enabled()
         self._hint()
         self.changed.emit()
 
@@ -1949,6 +2407,7 @@ class SettingsPanel(QWidget):
     """应用级设置（不改工程数据）。"""
 
     changed = Signal()
+    customizeRequested = Signal()
 
     def __init__(self, doc: Doc, settings, parent=None):
         super().__init__(parent)
@@ -2008,10 +2467,14 @@ class SettingsPanel(QWidget):
             "Ctrl+A 全选      Ctrl+C/V 复制粘贴      Ctrl+D 向后复制\n"
             "数字键 1~9 切类型      Q/W 上下换行\n"
             "Ctrl+滚轮 缩放      Shift+滚轮 平移      中键拖动 平移\n"
-            "L 设循环      M 节拍器      E 导出      Ctrl+Shift+V 导入视频"
+            "L 设循环      M 节拍器      E 导出      Ctrl+Shift+V 导入视频\n"
+            "以上键位都能在下面改（Ctrl 组合键与菜单里的命令也包含在内）"
         )
         lbl.setWordWrap(True)
         v.addWidget(lbl)
+        self.btn_shortcuts = QPushButton(tr("自定义快捷键…"))
+        self.btn_shortcuts.clicked.connect(self.customizeRequested.emit)
+        v.addWidget(self.btn_shortcuts)
         root.addWidget(box2)
         root.addStretch(1)
 

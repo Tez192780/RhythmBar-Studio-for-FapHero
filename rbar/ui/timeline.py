@@ -33,6 +33,7 @@ SPEC_MIN = 76
 VIDEO_H = 58
 AUDIO_WAVE_H = 52
 AUDIO_SPEC_H = 58
+FX_H = 30
 NOTE_W = 9
 CLIP_SNAP_PX = 8.0
 
@@ -103,6 +104,8 @@ class TimelineWidget(QWidget):
     clipMoved = Signal()                  # 拖动结束，需要重建混音
     clipSplitRequested = Signal()
     clipDeleteRequested = Signal()
+    effectSelected = Signal(int)          # 选中特效点的序号（-1 = 无）
+    effectCreateRequested = Signal(float)  # 在此时刻新建特效点
 
     def __init__(self, doc: Doc, parent=None):
         super().__init__(parent)
@@ -290,7 +293,8 @@ class TimelineWidget(QWidget):
 
     def _row_h(self) -> float:
         n = max(1, len(self.rows()))
-        extra = (VIDEO_H if self._video_items and self.doc.state.show_video else 0)
+        extra = FX_H  # 特效轨固定占位
+        extra += VIDEO_H if self._video_items and self.doc.state.show_video else 0
         if self._audio_items:
             extra += AUDIO_WAVE_H
         if self._spec_on():
@@ -304,11 +308,20 @@ class TimelineWidget(QWidget):
     def _rows_bottom(self) -> float:
         return self._rows_top() + len(self.rows()) * self._row_h()
 
+    def _fx_top(self) -> float:
+        return self._rows_bottom()
+
+    def _fx_h(self) -> float:
+        return FX_H
+
+    def is_fx_row(self, y: float) -> bool:
+        return self._fx_top() <= y < self._fx_top() + self._fx_h()
+
     def _video_h(self) -> float:
         return VIDEO_H if self._video_items and self.doc.state.show_video else 0.0
 
     def _video_top(self) -> float:
-        return self._rows_bottom()
+        return self._fx_top() + self._fx_h()
 
     def _audio_top(self) -> float:
         return self._video_top() + self._video_h()
@@ -401,12 +414,15 @@ class TimelineWidget(QWidget):
             for c, _x in self._clips)
         spec_sig = tuple(sorted((cid, getattr(sp, "frames", 0))
                                 for cid, sp in self._specs.items()))
+        fx_sig = tuple((round(float(c.t), 3), round(float(c.dur_ms), 1), c.label())
+                       for c in getattr(self.doc.project, "effects", None) or [])
         return (
             round(st.px_per_ms, 9), self.width(), self.height(), st.show_waveform,
             st.snap_divisor, st.current_lane, tuple(rows),
             tuple((th.style(k).name, th.style(k).color) for k in rows),
             clip_sig, st.selected_clip_id, st.show_video, st.show_spectrum,
-            round(self._dur_ms, 2), spec_sig,
+            round(self._dur_ms, 2), spec_sig, fx_sig,
+            int(getattr(st, "selected_effect", -1)),
         )
 
     def _bg_buffer(self, pw: int, h: int) -> QPixmap:
@@ -468,6 +484,7 @@ class TimelineWidget(QWidget):
         st = self.doc.state
         x0, x1 = self._xrange(pw)
         self._draw_rows(p, pw, h)
+        self._draw_fx(p, pw)
         if self._spec_on():
             self._draw_spectrum(p, pw)
         if st.show_waveform:
@@ -674,6 +691,56 @@ class TimelineWidget(QWidget):
             p.drawLine(QPointF(rx0, y + rh), QPointF(rx1, y + rh))
         bottom = top + len(rows) * rh
         p.fillRect(QRectF(rx0, bottom, rw, max(0.0, h - bottom)), QColor("#15171b"))
+
+    # -- 特效轨道
+    def _draw_fx(self, p: QPainter, w: int) -> None:
+        y0 = self._fx_top()
+        hh = self._fx_h()
+        rx0, rx1 = self._xrange(w)
+        p.fillRect(QRectF(rx0, y0, max(1.0, rx1 - rx0), hh), QColor("#1b1622"))
+        p.setPen(QPen(QColor("#33294a")))
+        p.drawLine(QPointF(0, y0), QPointF(w, y0))
+        p.drawLine(QPointF(0, y0 + hh), QPointF(w, y0 + hh))
+        cues = list(getattr(self.doc.project, "effects", None) or [])
+        sel = getattr(self.doc.state, "selected_effect", -1)
+        p.setFont(self._small)
+        for i, cue in enumerate(cues):
+            x = self.ms_to_x(float(cue.t))
+            if x < rx0 - 40 or x > rx1 + 40:
+                continue
+            active = i == sel
+            cy = y0 + hh * 0.5
+            # 持续时间条
+            x2 = self.ms_to_x(float(cue.t) + float(cue.dur_ms))
+            if x2 - x > 2:
+                p.fillRect(QRectF(x, y0 + hh - 6, x2 - x, 3),
+                           QColor("#9d6bff") if active else QColor("#6a4aa8"))
+            # 标记：小菱形
+            rr = 6.0 if active else 5.0
+            poly = QPolygonF([
+                QPointF(x, cy - rr), QPointF(x + rr, cy),
+                QPointF(x, cy + rr), QPointF(x - rr, cy),
+            ])
+            p.setPen(QPen(QColor("#ffffff") if active else QColor("#c9b8ee"), 1.2))
+            p.setBrush(QBrush(QColor("#ffd166") if active else QColor("#9d6bff")))
+            p.drawPolygon(poly)
+            p.setPen(QColor("#e6edf3") if active else QColor("#b8aecf"))
+            p.drawText(QRectF(x + rr + 3, y0, 160, hh),
+                       Qt.AlignVCenter | Qt.AlignLeft, cue.label())
+        if not cues and rx0 <= GUTTER + 2:
+            p.setPen(QColor("#5b5470"))
+            p.drawText(QRectF(GUTTER + 12, y0, w - GUTTER - 20, hh),
+                       Qt.AlignVCenter | Qt.AlignLeft,
+                       tr("特效轨：双击这里添加一个特效点"))
+
+    def _draw_fx_label(self, p: QPainter, h: int) -> None:
+        y0 = self._fx_top()
+        hh = self._fx_h()
+        p.fillRect(QRectF(0, y0, GUTTER, hh), QColor("#191424"))
+        p.setPen(QColor("#c9a8ff"))
+        p.setFont(self._small)
+        p.drawText(QRectF(8, y0, GUTTER - 12, hh),
+                   Qt.AlignVCenter | Qt.AlignLeft, tr("特效轨"))
 
     # -- 每个音频片段自己的波形
     def _draw_wave(self, p: QPainter, w: int) -> None:
@@ -1073,6 +1140,7 @@ class TimelineWidget(QWidget):
             p.setPen(QColor("#e6edf3") if active else QColor("#9aa4af"))
             p.drawText(QRectF(26, y, GUTTER - 30, rh), Qt.AlignVCenter | Qt.AlignLeft,
                        f"{i + 1} {st.name}")
+        self._draw_fx_label(p, h)
         # 轨道标签
         if self._video_h() > 0:
             p.fillRect(QRectF(0, self._video_top(), GUTTER, self._video_h()),
@@ -1138,6 +1206,20 @@ class TimelineWidget(QWidget):
             return n if abs(pos.x() - x2) <= 5 else None
         dx = pos.x() - x2
         return n if 4.0 <= dx <= 10.0 else None
+
+    def _fx_at(self, pos: QPoint) -> int:
+        """命中特效轨上的特效点，返回序号；未命中返回 -1。"""
+        if pos.x() < GUTTER or not self.is_fx_row(pos.y()):
+            return -1
+        cues = getattr(self.doc.project, "effects", None) or []
+        if not cues:
+            return -1
+        best, best_dx = -1, 1e9
+        for i, cue in enumerate(cues):
+            dx = abs(self.ms_to_x(float(cue.t)) - pos.x())
+            if dx <= 9.0 and dx < best_dx:
+                best, best_dx = i, dx
+        return best
 
     def _bpm_at(self, pos: QPoint) -> int:
         if pos.y() > BPM_H:
@@ -1390,6 +1472,21 @@ class TimelineWidget(QWidget):
                 self._select_clip(c)
             self.seekRequested.emit(ms)
             return
+        if self.is_fx_row(pos.y()):
+            # 特效轨：左键选中特效点（右侧自动切到特效设置），空白处只是移动播放头
+            if pos.x() < GUTTER:
+                return
+            if ev.button() == Qt.LeftButton:
+                idx = self._fx_at(pos)
+                st.selected_effect = idx
+                if idx >= 0 and idx < len(self.doc.project.effects):
+                    self.seekRequested.emit(max(0.0, float(self.doc.project.effects[idx].t)))
+                else:
+                    self._mode = "scrub"
+                    self.seekRequested.emit(max(0.0, self.x_to_ms(pos.x())))
+                self.effectSelected.emit(idx)
+                self.update()
+            return
         if pos.y() < BPM_H + RULER_H or pos.y() >= self._rows_bottom():
             # 标尺 / 空档 / 波形 / 频谱：移动当前时间或框选；点空档取消片段选择
             if ev.button() == Qt.LeftButton and pos.y() >= self._rows_bottom():
@@ -1591,6 +1688,14 @@ class TimelineWidget(QWidget):
             idx = self._bpm_at(pos)
             if idx >= 0:
                 self.bpmEditRequested.emit(idx)
+            return
+        if self.is_fx_row(pos.y()) and pos.x() >= GUTTER:
+            idx = self._fx_at(pos)
+            if idx >= 0:
+                self.doc.state.selected_effect = idx
+                self.effectSelected.emit(idx)
+            else:
+                self.effectCreateRequested.emit(max(0.0, self.snap(self.x_to_ms(pos.x()))))
             return
         n = self._note_at(pos)
         if n is not None:

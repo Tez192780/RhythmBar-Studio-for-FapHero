@@ -18,6 +18,7 @@ class EditorState:
     snap_on: bool = True
     snap_divisor: float = 4.0        # 每拍切多少格；4 = 十六分音符
     current_lane: int = 0            # 当前绘制的行
+    selected_effect: int = -1         # 选中的特效点序号（-1 = 无）
     selected_clip_id: str = ""        # 选中的媒体片段（BPM/偏移/切分目标）
     tool: str = "select"             # select = 选择/拖拽；draw = 放置音符；range = 框选区间
     loop_on: bool = False
@@ -79,7 +80,10 @@ class Doc(QObject):
         只有明确需要“连外观结构一起撤销”的操作（如删除音符类型）才带上 theme；
         片段拖动/切分/导入用 include_clips=True。
         """
-        snap: dict = {"chart": copy.deepcopy(self.project.chart.to_dict())}
+        snap: dict = {
+            "chart": copy.deepcopy(self.project.chart.to_dict()),
+            "effects": copy.deepcopy([e.to_dict() for e in self.project.effects]),
+        }
         if include_theme:
             snap["theme"] = copy.deepcopy(self.project.theme.to_dict())
         if include_clips:
@@ -94,6 +98,14 @@ class Doc(QObject):
         self.project.chart.timemap = chart.timemap
         self.project.chart.notes = chart.notes
         self.project.chart.sort()
+        if "effects" in snap:
+            from .model import EffectCue
+            self.project.effects = [EffectCue.from_dict(x) for x in snap["effects"]
+                                    if isinstance(x, dict)]
+            self.project.sort_effects()
+            if not (0 <= int(getattr(self.state, "selected_effect", -1))
+                    < len(self.project.effects)):
+                self.state.selected_effect = -1
         if "clips" in snap:
             from .model import MediaClip
             self.project.clips = [MediaClip.from_dict(x) for x in snap["clips"]]
@@ -127,6 +139,20 @@ class Doc(QObject):
 
     def can_redo(self) -> bool:
         return self.undo_stack.can_redo()
+
+    # --------------------------------------------------------- 历史面板
+    def history(self) -> list[tuple[str, bool]]:
+        """[(操作名, 是否为当前状态), ...]，第一项是初始状态。"""
+        return self.undo_stack.history()
+
+    def history_index(self) -> int:
+        return self.undo_stack.current_index()
+
+    def jump_to_history(self, index: int) -> None:
+        """跳到历史中的某个状态（历史面板点击）。"""
+        r = self.undo_stack.jump(index)
+        if r:
+            self._restore(r[1])
 
     def edit(self, label: str, fn, *, emit: bool = True, include_theme: bool = False,
              include_clips: bool = False, include_render: bool = False) -> None:
