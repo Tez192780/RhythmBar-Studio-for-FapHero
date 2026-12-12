@@ -1,5 +1,8 @@
 """Static coverage, format contracts and real language switches in Qt."""
 import ast
+import os
+import tempfile
+from unittest.mock import patch
 from pathlib import Path
 from string import Formatter
 import sys
@@ -42,6 +45,29 @@ class TranslationTest(unittest.TestCase):
             self.assertEqual(T[lang].keys(), T['zh'].keys())
             for key, value in T[lang].items():
                 self.assertEqual(fields(value), fields(T['zh'][key]), key)
+
+    def test_editor_switch_preserves_project(self):
+        from rbar.demo import make_demo_project
+        from rbar.ui.mainwindow import MainWindow
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, RBAR_CONFIG_DIR=folder):
+            i18n.set_language('en')
+            window = MainWindow(project=make_demo_project())
+            try:
+                window.panel_effect.create(1000)
+                window.doc.mark_clean()
+                before = window.doc.project.to_dict()
+                for lang in ('ja', 'zh', 'en'):
+                    window.set_language(lang)
+                    app.processEvents()
+                    index = window.tabs.indexOf(window.panel_effect)
+                    self.assertEqual(window.tabs.tabText(index), i18n.tr('特效'))
+                    self.assertEqual(window.panel_effect.btn_del.text(), i18n.tr('删除特效点'))
+                    self.assertIn(i18n.tr('新建特效点'), window.panel_history.lst.item(1).text())
+                    self.assertFalse(window.doc.dirty)
+                    self.assertEqual(before, window.doc.project.to_dict())
+            finally:
+                window.shutdown()
+                window.deleteLater()
 
     def test_property_isolation(self):
         i18n.set_language('en')
