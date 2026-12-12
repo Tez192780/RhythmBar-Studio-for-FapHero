@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import json
+import logging
 import os
 
 from PySide6.QtCore import Qt, Signal
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 
 from .. import score as scorer
 from ..doc import Doc
+from ..storage import atomic_text, write_json
 from ..tasks import Task
 from ..i18n import current_language, tr, trf
 from ..score import card, i18n as si18n, model
@@ -328,10 +329,11 @@ class ScorePanel(QWidget):
         if not path:
             return
         try:
-            with open(path, "w", encoding="utf-8") as f:
+            with atomic_text(path) as f:
                 f.write(self.txt.toPlainText())
         except Exception as e:  # noqa: BLE001
-            QMessageBox.warning(self, tr("解析失败"), str(e))
+            logging.error("评分导出失败 %s：%s", path, e)
+            QMessageBox.warning(self, tr("导出失败"), str(e))
             return
         self.lbl_state.setText(trf("已保存到 {p}", p=path))
 
@@ -359,10 +361,10 @@ class ScorePanel(QWidget):
         if not path:
             return
         try:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(self.json_payload(), f, ensure_ascii=False, indent=1)
+            write_json(path, self.json_payload(), indent=1)
         except Exception as e:  # noqa: BLE001
-            QMessageBox.warning(self, tr("解析失败"), str(e))
+            logging.error("评分导出失败 %s：%s", path, e)
+            QMessageBox.warning(self, tr("导出失败"), str(e))
             return
         self.lbl_state.setText(trf("已保存到 {p}", p=path))
 
@@ -378,6 +380,7 @@ class ScorePanel(QWidget):
         try:
             scorer.card_png(path, m, name, self._lang())
         except Exception as e:  # noqa: BLE001
-            QMessageBox.warning(self, tr("解析失败"), str(e))
+            logging.error("评分导出失败 %s：%s", path, e)
+            QMessageBox.warning(self, tr("导出失败"), str(e))
             return
         self.lbl_state.setText(trf("已保存到 {p}", p=path))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import base64
 import copy
 import os
@@ -201,8 +202,8 @@ class JudgeStyle:
                 base.db_travel_top = max(0.1, (0.5 - float(d.get("db_travel_top", 0.235))) / half)
                 base.db_dip_a = max(0.1, (float(d.get("db_dip_a", 0.74)) - 0.5) / half)
                 base.db_dip_b = max(0.2, (float(d.get("db_dip_b", 0.95)) - 0.5) / half)
-            except (TypeError, ValueError):
-                pass
+            except (TypeError, ValueError) as exc:
+                logging.warning("旧判定区参数无效，保留默认值：%s", exc)
         return base
 
 
@@ -237,8 +238,8 @@ class GhostStyle:
             try:
                 if abs(float(base.delay_ms) - 90.0) < 1e-6:
                     base.delay_ms = 0.0
-            except (TypeError, ValueError):
-                pass
+            except (TypeError, ValueError) as exc:
+                logging.warning("旧残影参数无效，保留默认值：%s", exc)
         return base
 
 

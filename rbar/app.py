@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 
@@ -87,8 +88,8 @@ def tune_gc() -> None:
     gc.collect()
     try:
         gc.freeze()                    # 启动期对象移出扫描范围
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.debug("启动期对象冻结不可用：%s", exc)
     gc.set_threshold(50000, 60, 60)
 
 
@@ -113,8 +114,8 @@ def main(argv: list[str] | None = None) -> int:
     if geo:
         try:
             win.restoreGeometry(geo)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("无法恢复窗口位置：%s", exc)
     win.show()
 
     # 命令行给的文件直接打开
@@ -128,7 +129,28 @@ def main(argv: list[str] | None = None) -> int:
     if ms.isdigit():
         from PySide6.QtCore import QTimer
 
-        QTimer.singleShot(int(ms), app.quit)
+        # An opt-in frozen-build probe, isolated from normal launches and user output paths.
+        if os.environ.get("RBAR_SELFTEST_EXPORT") == "1" and os.environ.get("RBAR_CONFIG_DIR"):
+            def verify_export():
+                import logging
+                from .exporter import export_video
+                try:
+                    project = win.doc.project
+                    if not project.path or not project.chart.notes:
+                        raise ValueError("自检工程未载入")
+                    target = os.path.join(os.environ["RBAR_CONFIG_DIR"], "probe.mov")
+                    if os.path.exists(target):
+                        raise FileExistsError(target)
+                    export_video(project, target, ffmpeg=settings.ffmpeg)
+                except Exception:
+                    logging.exception("打包导出自检失败")
+                    app.exit(1)
+                else:
+                    app.quit()
+
+            QTimer.singleShot(0, verify_export)
+        else:
+            QTimer.singleShot(int(ms), app.quit)
 
     app.aboutToQuit.connect(win.shutdown)  # 收音频线程，否则退出时 Qt 会 abort
     tune_gc()

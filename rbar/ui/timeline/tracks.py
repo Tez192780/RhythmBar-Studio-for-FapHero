@@ -205,7 +205,7 @@ class TrackPainting:
             p.drawPolygon(poly)
             p.setPen(QColor("#e6edf3") if active else QColor("#b8aecf"))
             p.drawText(QRectF(x + rr + 3, y0, 160, hh),
-                       Qt.AlignVCenter | Qt.AlignLeft, cue.label())
+                       Qt.AlignVCenter | Qt.AlignLeft, " + ".join(tr(spec.label()) for spec in cue.specs))
         if not cues and rx0 <= GUTTER + 2:
             p.setPen(QColor("#5b5470"))
             p.drawText(QRectF(GUTTER + 12, y0, w - GUTTER - 20, hh),

@@ -29,28 +29,43 @@ def rel(p):
     return os.path.relpath(p, ROOT)
 
 
+def translation_coverage():
+    """Check both direct and qualified calls plus labels translated by the widget tree."""
+    missing = {}
+    total = 0
+    labels = {"tr", "trf", "setToolTip", "setStatusTip", "setWindowTitle", "setPlaceholderText",
+              "act", "addRow", "addItem", "addTab", "QLabel", "QCheckBox", "QGroupBox", "QPushButton",
+              "_info", "_warn", "_command_text", "add_notes", "remove_notes", "edit", "change_notes",
+              "commit", "commit_external", "record_added", "_begin_edit", "_end_edit"}
+    for path in py_files():
+        with open(path, encoding="utf-8") as source:
+            tree = ast.parse(source.read(), filename=path)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+            index = 1 if name == "addTab" else 0
+            if name not in labels or len(node.args) <= index:
+                continue
+            arg = node.args[index]
+            if not isinstance(arg, ast.Constant) or not isinstance(arg.value, str):
+                continue
+            if not re.search(r"[\u4e00-\u9fff]", arg.value):
+                continue
+            total += 1
+            if arg.value not in TABLE:
+                missing.setdefault(arg.value, []).append(f"{rel(path)}:{node.lineno}")
+    return total, missing
+
+
 def main() -> int:
     print("=" * 72)
     print("1) i18n 覆盖：tr()/trf() 里用了、但 _TABLE 没有的键")
     print("=" * 72)
-    missing: dict[str, list[str]] = {}
-    total = 0
-    for path in py_files():
-        try:
-            tree = ast.parse(io.open(path, encoding="utf-8").read())
-        except SyntaxError:
-            continue
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
-                    and node.func.id in ("tr", "trf") and node.args:
-                a = node.args[0]
-                if isinstance(a, ast.Constant) and isinstance(a.value, str):
-                    total += 1
-                    if a.value not in TABLE:
-                        missing.setdefault(a.value, []).append(f"{rel(path)}:{node.lineno}")
+    total, missing = translation_coverage()
     for k, locs in sorted(missing.items()):
         print(f"  [{len(locs)}] {k!r}   ← {', '.join(locs[:3])}")
-    print(f"  tr() 调用 {total} 处，未收录 {len(missing)} 个")
+    print(f"  中文静态文案及翻译调用 {total} 处，未收录 {len(missing)} 个")
 
     print()
     print("=" * 72)
@@ -83,15 +98,16 @@ def main() -> int:
     bare = 0
     silent = 0
     for path in py_files():
-        src = io.open(path, encoding="utf-8").read().split("\n")
-        for i, ln in enumerate(src, 1):
-            st = ln.strip()
-            if st.startswith("except") and st.endswith(":"):
-                if "Exception" not in st and "Error" not in st and "BaseException" not in st:
-                    print(f"  裸 except  {rel(path)}:{i}  {st}")
-                    bare += 1
-            if st == "pass" and i > 1 and src[i - 2].strip().startswith("except"):
-                print(f"  静默吞掉    {rel(path)}:{i}")
+        with open(path, encoding="utf-8") as source:
+            tree = ast.parse(source.read(), filename=path)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ExceptHandler):
+                continue
+            if node.type is None:
+                print(f"  裸 except  {rel(path)}:{node.lineno}")
+                bare += 1
+            if len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
+                print(f"  静默吞掉    {rel(path)}:{node.lineno}")
                 silent += 1
     print(f"  合计：裸 except {bare} 处，静默 pass {silent} 处")
 

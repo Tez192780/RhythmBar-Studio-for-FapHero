@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 )
 from ...audio import FFMPEG_NAME
 from ...doc import Doc
-from ...i18n import tr
+from ...i18n import tr, trf
 from ..widgets import FloatSlider, _scroll, _row
 
 
@@ -78,8 +78,8 @@ class SettingsPanel(QWidget):
             "Ctrl+A 全选      Ctrl+C/V 复制粘贴      Ctrl+D 向后复制\n"
             "数字键 1~9 切类型      Q/W 上下换行\n"
             "Ctrl+滚轮 缩放      Shift+滚轮 平移      中键拖动 平移\n"
-            "L 设循环      M 节拍器      E 导出      Ctrl+Shift+V 导入视频\n"
-            "以上键位都能在下面改（Ctrl 组合键与菜单里的命令也包含在内）"
+            "L 设循环      M 节拍器      Ctrl+E 导出      Ctrl+Shift+V 导入视频\n"
+            "可在下方自定义常用快捷键。"
         )
         lbl.setWordWrap(True)
         v.addWidget(lbl)
@@ -111,7 +111,7 @@ class SettingsPanel(QWidget):
         # macOS 的 ffmpeg 没有扩展名，原生对话框按扩展名过滤会选不中，
         # 所以 Mac 上直接用「所有文件」。
         flt = "ffmpeg (ffmpeg.exe);;所有文件 (*)" if os.name == "nt" else "所有文件 (*)"
-        p, _ = QFileDialog.getOpenFileName(self, tr(f"选择 {FFMPEG_NAME}"), "", flt)
+        p, _ = QFileDialog.getOpenFileName(self, trf("选择 {name}", name=FFMPEG_NAME), "", flt)
         if p:
             self.ed_ffmpeg.setText(p)
             self._apply()

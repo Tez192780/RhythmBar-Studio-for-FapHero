@@ -5,20 +5,30 @@ import json
 import logging
 import os
 import tempfile
+from contextlib import contextmanager
+from pathlib import Path
 from queue import Empty, SimpleQueue
 from concurrent.futures import ThreadPoolExecutor
 
 
-def write_json(path, data):
+@contextmanager
+def atomic_text(path):
     tmp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False,
                                       dir=os.path.dirname(os.path.abspath(path)), prefix=".rbar-")
     try:
         with tmp:
-            json.dump(data, tmp, ensure_ascii=False, indent=2, allow_nan=False)
+            yield tmp
         os.replace(tmp.name, path)
     finally:
-        if os.path.exists(tmp.name):
-            os.unlink(tmp.name)
+        try:
+            Path(tmp.name).unlink(missing_ok=True)
+        except OSError as exc:
+            logging.warning("清理临时文件失败 %s：%s", tmp.name, exc)
+
+
+def write_json(path, data, *, indent=2):
+    with atomic_text(path) as tmp:
+        json.dump(data, tmp, ensure_ascii=False, indent=indent, allow_nan=False)
 
 
 class AutosaveWriter:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QIODevice, QPointF, QRectF, QSaveFile, Qt
 from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QImage, QLinearGradient,
                            QPainter, QPen)
 
@@ -188,5 +188,7 @@ def render_card_png(path: str, m, name: str = "", lang: str = "zh") -> str:
         y += fm_note.height()
     p.end()
 
-    img.save(path, "PNG")
+    target = QSaveFile(path)
+    if not target.open(QIODevice.WriteOnly) or not img.save(target, "PNG") or not target.commit():
+        raise OSError(f"{path}: {target.errorString()}")
     return path

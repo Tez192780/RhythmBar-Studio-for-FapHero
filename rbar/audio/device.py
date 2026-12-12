@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 import numpy as np
 from PySide6.QtCore import QIODevice, QObject, QTimer, Signal, Slot
@@ -72,6 +73,7 @@ class _PlaybackWorker(QObject):
     tick = Signal(float, float, int)    # 位置、时钟、播放代次
     stateChanged = Signal(bool, int)
     finished = Signal(int)
+    failed = Signal(str, int)
 
     def __init__(self):
         super().__init__()
@@ -133,9 +135,10 @@ class _PlaybackWorker(QObject):
             self._device.set_pos(byte)
             self._device.open(QIODevice.ReadOnly)
             sink.start(self._device)
-        except Exception:
+        except Exception as exc:
             self._teardown()
             self.stateChanged.emit(False, self._play_id)
+            self.failed.emit(str(exc), self._play_id)
             return
         self._playing = True
         if self._timer is None:
@@ -194,13 +197,13 @@ class _PlaybackWorker(QObject):
         if self._sink is not None:
             try:
                 self._sink.stop()               # 只停，不销毁：下次播放直接复用
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.warning("停止音频输出失败：%s", exc)
         if self._device is not None:
             try:
                 self._device.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.warning("关闭音频设备失败：%s", exc)
             self._device.deleteLater()
             self._device = None
 
@@ -208,7 +211,7 @@ class _PlaybackWorker(QObject):
         if self._sink is not None:
             try:
                 self._sink.stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                logging.warning("释放旧音频输出失败：%s", exc)
             self._sink.deleteLater()
             self._sink = None

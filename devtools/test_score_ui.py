@@ -30,7 +30,8 @@ from rbar.settings import AppSettings  # noqa: E402
 from rbar.ui.mainwindow import MainWindow  # noqa: E402
 from rbar.ui.score_panel import ScorePanel  # noqa: E402
 
-ORIG = os.path.join(os.path.dirname(ROOT), "BeatBarScore", "beatbar_score", "data")
+REFERENCE = os.environ.get("RBAR_SCORE_REFERENCE") or os.path.join(os.path.dirname(ROOT), "BeatBarScore")
+ORIG = os.path.join(REFERENCE, "beatbar_score", "data")
 failures: list[str] = []
 
 

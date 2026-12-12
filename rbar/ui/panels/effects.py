@@ -57,7 +57,7 @@ class EffectPanel(QWidget):
         self.sp_t.setDecimals(0)
         self.sp_t.setSuffix(" ms")
         self.sp_t.valueChanged.connect(self._apply_t)
-        self.sp_t.editingFinished.connect(lambda: self._end_edit(tr("移动特效点")))
+        self.sp_t.editingFinished.connect(lambda: self._end_edit("移动特效点"))
         f.addRow(tr("时间"), self.sp_t)
         root.addWidget(self.box_cue)
 
@@ -182,7 +182,7 @@ class EffectPanel(QWidget):
             self.spec_box.addWidget(self._spec_widget(cue, i, spec))
 
     def _spec_widget(self, cue, i: int, spec) -> QWidget:
-        box = QGroupBox(trf("{n}. {label}", n=i + 1, label=spec.label()))
+        box = QGroupBox(trf("{n}. {label}", n=i + 1, label=tr(spec.label())))
         f = QFormLayout(box)
         sp_dur = QDoubleSpinBox()
         sp_dur.setRange(1, 20000)
@@ -190,14 +190,14 @@ class EffectPanel(QWidget):
         sp_dur.setSuffix(" ms")
         sp_dur.setValue(float(spec.dur_ms))
         sp_dur.valueChanged.connect(lambda v, s=spec: self._set_spec(s, "dur_ms", float(v)))
-        sp_dur.editingFinished.connect(lambda: self._end_edit(tr("修改特效时长")))
+        sp_dur.editingFinished.connect(lambda: self._end_edit("修改特效时长"))
         sp_int = QDoubleSpinBox()
         sp_int.setRange(0.0, 3.0)
         sp_int.setSingleStep(0.05)
         sp_int.setDecimals(2)
         sp_int.setValue(float(spec.intensity))
         sp_int.valueChanged.connect(lambda v, s=spec: self._set_spec(s, "intensity", float(v)))
-        sp_int.editingFinished.connect(lambda: self._end_edit(tr("修改特效强度")))
+        sp_int.editingFinished.connect(lambda: self._end_edit("修改特效强度"))
         cb_color = ColorButton(spec.color)
         cb_color.colorChanged.connect(
             lambda c, s=spec: self._set_spec(s, "color", str(c), one_shot=True))
@@ -215,7 +215,7 @@ class EffectPanel(QWidget):
         cue = self._cue()
         if cue is None:
             return
-        self._begin_edit(tr("移动特效点"))
+        self._begin_edit("移动特效点")
         cue.t = float(self.sp_t.value())
         self.doc.project.sort_effects()
         self.doc.state.selected_effect = self.doc.project.effects.index(cue)
@@ -225,11 +225,11 @@ class EffectPanel(QWidget):
         if self._loading:
             return
         if one_shot:
-            self.doc.edit(tr("修改特效参数"),
+            self.doc.edit("修改特效参数",
                           lambda: setattr(spec, attr, value))
             self.changed.emit()
             return
-        self._begin_edit(tr("编辑特效"))
+        self._begin_edit("编辑特效")
         setattr(spec, attr, value)
         self._live()
 
@@ -239,7 +239,7 @@ class EffectPanel(QWidget):
             return
         kind = self.cb_kind.currentData() or "flash"
         spec = EffectSpec(kind, float(EFFECT_DEFAULT_DUR.get(kind, 220.0)), 1.0, "#ffffff")
-        self.doc.edit(tr("添加特效"), lambda: cue.specs.append(spec))
+        self.doc.edit("添加特效", lambda: cue.specs.append(spec))
         self.refresh()
         self.changed.emit()
 
@@ -247,7 +247,7 @@ class EffectPanel(QWidget):
         cue = self._cue()
         if cue is None or len(cue.specs) <= 1:
             return
-        self.doc.edit(tr("移除特效"), lambda: cue.specs.remove(spec))
+        self.doc.edit("移除特效", lambda: cue.specs.remove(spec))
         self.refresh()
         self.changed.emit()
 
@@ -260,7 +260,7 @@ class EffectPanel(QWidget):
                 self.doc.project.effects.remove(cue)
             self.doc.state.selected_effect = min(
                 int(self.doc.state.selected_effect), len(self.doc.project.effects) - 1)
-        self.doc.edit(tr("删除特效点"), fn)
+        self.doc.edit("删除特效点", fn)
         self.refresh()
         self.changed.emit()
 
@@ -272,7 +272,7 @@ class EffectPanel(QWidget):
             self.doc.project.effects.append(cue)
             self.doc.project.sort_effects()
             self.doc.state.selected_effect = self.doc.project.effects.index(cue)
-        self.doc.edit(tr("新建特效点"), fn)
+        self.doc.edit("新建特效点", fn)
         self.refresh()
         self.changed.emit()
         return int(self.doc.state.selected_effect)

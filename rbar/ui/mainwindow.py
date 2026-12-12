@@ -472,6 +472,8 @@ class MainWindow(QMainWindow):
         self.doc.selectionChanged.connect(self.on_selection_changed)
         self.doc.dirtyChanged.connect(self._on_dirty)
         self.media.failed.connect(self._task_failed)
+        self.media.warning.connect(lambda msg: self.statusBar().showMessage(
+            i18n.trf("频谱生成失败：{error}", error=msg), 10000))
         self.media.bpmReady.connect(self._auto_bpm_done)
         self.media.mixReady.connect(self._mix_ready)
         self.media.spectraReady.connect(self._spectra_ready)
@@ -560,8 +562,8 @@ class MainWindow(QMainWindow):
         if isinstance(self.settings.theme, dict):
             try:
                 project.theme = Theme.from_dict(self.settings.theme)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:
+                logging.warning("默认外观无效：%s", exc)
         if isinstance(self.settings.export, dict):
             try:
                 ex = ExportSettings.from_dict(self.settings.export)
@@ -571,8 +573,8 @@ class MainWindow(QMainWindow):
                 ex.t_start = 0.0
                 ex.t_end = 0.0
                 project.export = ex
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:
+                logging.warning("默认导出配置无效：%s", exc)
 
     def _schedule_config_save(self) -> None:
         timer = getattr(self, "_cfg_timer", None)
@@ -588,8 +590,8 @@ class MainWindow(QMainWindow):
     def _save_theme_as_default(self) -> None:
         """用户主动点击"存为新工程默认外观"时调用；写入配置文件并提示。"""
         self._capture_theme_defaults()
-        self.settings.save()
-        self.statusBar().showMessage(i18n.tr("当前外观已存为新工程默认值"), 3000)
+        if self.settings.save():
+            self.statusBar().showMessage(i18n.tr("当前外观已存为新工程默认值"), 3000)
 
     def _capture_export_defaults(self) -> None:
         if not getattr(self, "_ui_ready", False):
@@ -722,8 +724,10 @@ class MainWindow(QMainWindow):
             cid: spec for cid, spec in mapping.items()
             if spec != sc.DEFAULTS.get(cid, "")
         }
-        self.settings.save()
+        saved = self.settings.save()
         self._apply_shortcuts()
+        if not saved:
+            return
         dup = sc.conflicts(mapping)
         if dup:
             self.statusBar().showMessage(
@@ -772,7 +776,7 @@ class MainWindow(QMainWindow):
 
     def play(self) -> None:
         if self.media.mix_task is not None or self.media.restoring:
-            self.statusBar().showMessage("正在准备媒体，请稍后播放", 2000)
+            self.statusBar().showMessage(i18n.tr("正在准备媒体，请稍后播放"), 2000)
             return
         pos = self.engine.seek_position_ms
         st = self.doc.state
@@ -820,7 +824,9 @@ class MainWindow(QMainWindow):
         self.settings.save()
         for c, a in self.lang_actions.items():
             a.setChecked(c == code)
-        i18n.translate_tree(self)          # 控件原文都记在 _zh 属性里，直接重译
+        i18n.translate_tree(self)
+        self.panel_effect.refresh()
+        self.timeline.invalidate()
         self._on_play_state(self.engine.playing or self._virtual_active)
         self.refresh_all()
         self.timeline.update()
@@ -974,7 +980,7 @@ class MainWindow(QMainWindow):
             return
         ff = self.settings.ffmpeg
         if not ff or not os.path.isfile(ff):
-            self._warn("缺少 ffmpeg", i18n.tr(f"没找到 {FFMPEG_NAME}，请在「设置」标签里指定路径。"))
+            self._warn("缺少 ffmpeg", i18n.trf("没找到 {name}，请在「设置」标签里指定路径。", name=FFMPEG_NAME))
             return
         is_video = path.lower().endswith(VIDEO_EXT) and not force_audio
         if mode is None:
@@ -983,7 +989,7 @@ class MainWindow(QMainWindow):
             return
         self.pause()
         position = self.position_ms
-        self.statusBar().showMessage(f"正在导入：{os.path.basename(path)} …")
+        self.statusBar().showMessage(i18n.trf("正在导入：{name} …", name=os.path.basename(path)))
         self.setCursor(Qt.BusyCursor)
         self._media_busy = True
         self.media.import_file(path, is_video, ff,
@@ -1031,9 +1037,10 @@ class MainWindow(QMainWindow):
         kind_txt = ("视频+分离音频" if is_video and samples is not None
                     else ("视频（无声）" if is_video else "音频"))
         self.statusBar().showMessage(
-            f"已{mode_txt}：{os.path.basename(path)}（{group_dur / 1000:.1f}s，{kind_txt}）"
-            f"　时间轴共 {len(self.doc.project.clips)} 段 / {self._video_len() / 1000:.1f}s"
-            + (f"　保留了 {unbound} 个未绑定音符" if unbound else ""), 9000)
+            i18n.trf("已{mode}：{name}（{duration:.1f}s，{kind}）　时间轴共 {n} 段 / {total:.1f}s",
+                     mode=i18n.tr(mode_txt), name=os.path.basename(path), duration=group_dur / 1000,
+                     kind=i18n.tr(kind_txt), n=len(self.doc.project.clips), total=self._video_len() / 1000)
+            + (i18n.trf("　保留了 {n} 个未绑定音符", n=unbound) if unbound else ""), 9000)
         if not getattr(self, "_zoomed_once", False):
             self.timeline.zoom_to_fit()
             self._zoomed_once = True
@@ -1088,9 +1095,12 @@ class MainWindow(QMainWindow):
         # 暂停且位置没变时不要每 16ms 重绘预览、做频谱 FFT（空闲 CPU 大头）
         if playing or pos != self._last_ui_pos:
             self._update_playhead(pos, force=False)
+        settings_error = self.settings.take_error()
+        if settings_error:
+            self.statusBar().showMessage(i18n.trf("设置读写失败：{error}", error=settings_error), 15000)
         error = self._store.take_error()
         if error:
-            self.statusBar().showMessage(f"自动保存失败：{error}", 10000)
+            self.statusBar().showMessage(i18n.trf("自动保存失败：{error}", error=error), 10000)
         if self.doc.dirty and time.time() - self._last_autosave > 90:
             self._last_autosave = time.time()
             self._autosave()
@@ -1145,11 +1155,12 @@ class MainWindow(QMainWindow):
         self.import_media(path)
 
     def _task_failed(self, msg: str) -> None:
+        logging.error("操作失败：%s", msg)
         if self.silent:
             print("[错误]", msg, flush=True)
             self.statusBar().showMessage(i18n.tr("操作失败（详情见控制台）"), 5000)
             return
-        QMessageBox.critical(self, i18n.tr("出错"), msg)
+        QMessageBox.critical(self, i18n.tr("出错"), msg.partition("\n\nTraceback")[0])
         self.statusBar().showMessage(i18n.tr("操作失败"), 5000)
 
     def _warn(self, title: str, text: str) -> None:
@@ -1382,8 +1393,8 @@ class MainWindow(QMainWindow):
                 self._restore_ctrl_tool()
             elif et == QEvent.ApplicationDeactivate or et == QEvent.WindowDeactivate:
                 self._restore_ctrl_tool()
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.debug("恢复临时工具失败：%s", exc)
         return super().eventFilter(obj, ev)
 
     def toggle_tool(self) -> None:
@@ -1538,6 +1549,11 @@ class MainWindow(QMainWindow):
     def _media_restored(self):
         self._rebuild_media()
         self.timeline.zoom_to_fit()
+        if self.media.restore_failures:
+            self._warn("媒体恢复失败", i18n.trf("有 {n} 个媒体文件解码失败：{files}",
+                       n=len(self.media.restore_failures),
+                       files="、".join(os.path.basename(f) for f in self.media.restore_failures[:5])))
+            return
         self.statusBar().showMessage(
             i18n.trf("工程已就绪：{n} 段媒体 / {sec:.1f}s",
                      n=len(self.doc.project.clips), sec=self._video_len() / 1000.0), 6000)
@@ -1572,7 +1588,7 @@ class MainWindow(QMainWindow):
                 self._refresh_recent()
                 self.statusBar().showMessage(i18n.trf("已打开 {name}", name=os.path.basename(path)), 5000)
         except Exception as e:  # noqa: BLE001
-            self._task_failed(f"打不开 {path}：{e}")
+            self._task_failed(i18n.trf("打不开 {path}：{error}", path=path, error=e))
 
     def save_project(self) -> bool:
         if not self.doc.project.path:
@@ -1590,6 +1606,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(i18n.tr("已保存"), 3000)
             return True
         except Exception as e:  # noqa: BLE001
+            logging.error("保存失败 %s：%s", path, e)
             QMessageBox.critical(self, i18n.tr("保存失败"), str(e))
             return False
 
@@ -1613,13 +1630,14 @@ class MainWindow(QMainWindow):
         try:
             theme, render, name = stylepack.load_pack(path)
         except Exception as e:  # noqa: BLE001
+            logging.error("导入失败 %s：%s", path, e)
             QMessageBox.critical(self, i18n.tr("导入失败"), str(e))
             return
         self.settings.remember_dir(path)
         before = self.doc.snapshot(include_theme=True, include_render=True)
         self.doc.project.theme = theme
         self.doc.project.render = render
-        self.doc.commit_external(i18n.tr("导入样式包"), before)
+        self.doc.commit_external("导入样式包", before)
         self.statusBar().showMessage(
             i18n.trf("已应用样式包：{name}", name=name), 4000)
 
@@ -1636,6 +1654,7 @@ class MainWindow(QMainWindow):
         try:
             out = stylepack.save_pack(self.doc.project.theme, self.doc.project.render, path)
         except Exception as e:  # noqa: BLE001
+            logging.error("导出失败 %s：%s", path, e)
             QMessageBox.critical(self, i18n.tr("导出失败"), str(e))
             return
         self.settings.remember_dir(out)
@@ -1649,7 +1668,7 @@ class MainWindow(QMainWindow):
             self._store.autosave(self.doc.project)
         except Exception as exc:
             logging.exception("自动保存失败")
-            self.statusBar().showMessage(f"自动保存失败：{exc}", 10000)
+            self.statusBar().showMessage(i18n.trf("自动保存失败：{error}", error=exc), 10000)
 
     def _confirm_discard(self) -> bool:
         self.panel_effect.finish_edit()
@@ -1681,7 +1700,7 @@ class MainWindow(QMainWindow):
             return
         ff = self.settings.ffmpeg
         if not ff or not os.path.isfile(ff):
-            self._warn("缺少 ffmpeg", i18n.tr(f"没找到 {FFMPEG_NAME}，请在「设置」标签里指定路径。"))
+            self._warn("缺少 ffmpeg", i18n.trf("没找到 {name}，请在「设置」标签里指定路径。", name=FFMPEG_NAME))
             self.tabs.setCurrentWidget(self.panel_settings)
             return
         t0, t1 = compute_range(self.doc.project, self.engine.duration_ms)
@@ -1779,8 +1798,8 @@ class MainWindow(QMainWindow):
         # QDesktopServices 跨平台（os.startfile 是 Windows 独有）
         try:
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("打开输出目录失败：%s", exc)
 
     def export_still_dialog(self) -> None:
         ex = self.doc.project.export
@@ -1826,7 +1845,7 @@ class MainWindow(QMainWindow):
 
         task = Task(fetch_latest, parent=self,
                     current=__version__,
-                    etag=str(getattr(self.settings, "update_etag", "") or ""))
+                    etag=self.settings.update_etag, cached_tag=self.settings.update_tag)
         self._update_task = task
         if not auto:
             self.statusBar().showMessage(i18n.tr("正在检查更新…"))
@@ -1837,8 +1856,9 @@ class MainWindow(QMainWindow):
                 self.settings.update_last_success = stamp
                 self.settings.update_last_attempt = stamp
                 self.settings.update_fail_count = 0
-                if res and res.get("etag"):
-                    self.settings.update_etag = str(res["etag"])
+                # API fallback or an empty feed invalidates the previous Atom pair.
+                self.settings.update_tag = str((res or {}).get("tag") or "")
+                self.settings.update_etag = str(res.get("etag") or "") if self.settings.update_tag else ""
             else:
                 self.settings.update_last_attempt = stamp
                 self.settings.update_fail_count = int(
@@ -1852,11 +1872,6 @@ class MainWindow(QMainWindow):
             if not res or res.get("none"):
                 if not auto:
                     self._info("检查更新", "作者还没有发布任何 Release。\n（仓库一直在更新代码，可以关注 commit）")
-                return
-            if res.get("not_modified"):
-                if not auto:
-                    self._info("检查更新", i18n.trf(
-                        "已是最新版（v{ver}）。", ver=__version__))
                 return
             tag = str(res.get("tag", ""))
             if is_newer(tag, __version__):
@@ -1873,7 +1888,7 @@ class MainWindow(QMainWindow):
             self._update_task = None
             mark(False)
             # 自动检查失败不打扰用户，但必须留下日志；否则会被误认为“检查更新坏了”
-            print(f"[检查更新失败] {msg}", flush=True)
+            logging.warning("检查更新失败：%s", msg)
             if auto:
                 return
             if self.silent:
@@ -1902,7 +1917,7 @@ class MainWindow(QMainWindow):
             body = body[:1000] + "…"
         assets = res.get("assets") or []
         asset = pick_asset([a for a in assets if a.get("url")])
-        download_url = (asset or {}).get("url") or res.get("download_url") or ""
+        download_url = (asset or {}).get("url") or ""
         names = "、".join(a["name"] for a in assets[:5] if a.get("name"))
         if names:
             body += "\n\n" + i18n.trf("发布附件：{names}", names=names)
@@ -1930,7 +1945,7 @@ class MainWindow(QMainWindow):
             import webbrowser
 
             webbrowser.open(download_url or res.get("url") or RELEASES_PAGE)
-        elif clicked is b_page:
+        elif b_page is not None and clicked is b_page:
             import webbrowser
 
             webbrowser.open(res.get("url") or RELEASES_PAGE)
@@ -1994,7 +2009,7 @@ class MainWindow(QMainWindow):
             "  文件菜单里可以导出/导入样式包：只有外观与条带参数，套到任何工程上，\n"
             "  皮肤图也一起打包，方便分享。\n\n"
             "【快捷键】\n" + "\n".join(
-                f"  {self._sc[cid]}  {label}" for cid, label, _ in shortcuts.ALL_COMMANDS
+                f"  {self._sc[cid]}  {i18n.tr(label)}" for cid, label, _ in shortcuts.ALL_COMMANDS
                 if self._sc.get(cid)) + "\n  数字 1~9 切换音符类型")
 
     def open_log_file(self) -> None:
@@ -2181,8 +2196,8 @@ class MainWindow(QMainWindow):
         """退出前收尾：停播放、收音频线程（不收的话关窗口会弹崩溃框）。"""
         try:
             self.pause()
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("退出时暂停播放失败：%s", exc)
         if self._closed:
             return
         self._closed = True
@@ -2198,8 +2213,8 @@ class MainWindow(QMainWindow):
         self._store.close()
         try:
             self.engine.shutdown()
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("音频关闭失败：%s", exc)
 
     def closeEvent(self, ev) -> None:  # noqa: N802
         self.pause()

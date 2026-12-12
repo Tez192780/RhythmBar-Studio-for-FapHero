@@ -18,7 +18,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QPA_FONTDIR",
                       os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
 
-ORIG = os.path.join(os.path.dirname(ROOT), "BeatBarScore")
+ORIG = os.environ.get("RBAR_SCORE_REFERENCE") or os.path.join(os.path.dirname(ROOT), "BeatBarScore")
 failures: list[str] = []
 
 

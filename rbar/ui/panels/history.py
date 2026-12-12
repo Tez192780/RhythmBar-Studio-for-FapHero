@@ -61,7 +61,7 @@ class HistoryPanel(QWidget):
             cur = int(self.doc.history_index())
             self.lst.clear()
             for i, (label, is_cur) in enumerate(hist):
-                it = QListWidgetItem(f"{i}. {label}")
+                it = QListWidgetItem(f"{i}. {tr(label)}")
                 if is_cur:
                     it.setBackground(QColor("#2b3a55"))
                     it.setForeground(QColor("#ffd166"))

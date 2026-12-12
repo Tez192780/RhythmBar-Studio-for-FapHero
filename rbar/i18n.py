@@ -2,12 +2,13 @@
 
 设计：**用中文原文当 key**，不用给几百个字符串起英文键名。
 静态界面文案（菜单、按钮、标签、下拉项）统一靠 `translate_tree()` 遍历控件树替换，
-每个控件第一次翻译时会把原文记在 Qt 属性 `_zh` 上，之后切换语言都从原文重译。
+每个控件第一次翻译时会把原文记在 各自的 Qt 属性 `_zh_*` 上，之后切换语言都从原文重译。
 动态拼接的文案（状态栏、弹窗）在调用处用 `tr()` 包一层。
 """
 
 from __future__ import annotations
 
+import logging
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
@@ -250,8 +251,6 @@ _TABLE: dict[str, tuple[str, str]] = {
     "显示轴线": ("軸を表示", "Show axis"),
     "线条颜色": ("線の色", "Line color"),
     "线宽/透明度": ("線の太さ/不透明度", "Line width/opacity"),
-    "描边宽度/透明度": ("輪郭の太さ/不透明度", "Outline width/opacity"),
-    "描边颜色": ("輪郭色", "Outline color"),
     "分模式设置胶囊膨胀": ("モード別にカプセル膨張を設定", "Per-mode capsule pop"),
     "A/B/C 胶囊膨胀": ("A/B/C カプセル膨張", "A/B/C capsule pop"),
     "运动缓动": ("動きのイージング", "Motion easing"),
@@ -393,7 +392,6 @@ _TABLE: dict[str, tuple[str, str]] = {
     "起点 / 终点": ("開始 / 終了", "Start / End"),
     "末尾留白": ("末尾の余白", "Tail Padding"),
     "输出": ("出力", "Output"),
-    "文件": ("ファイル", "File"),
     "完成后打开所在文件夹": ("完了後にフォルダを開く", "Open folder when done"),
     "导出视频": ("動画を書き出す", "Export Video"),
     "导出当前帧 PNG": ("現在のフレームを PNG 保存", "Export Current Frame PNG"),
@@ -468,7 +466,6 @@ _TABLE: dict[str, tuple[str, str]] = {
     "导出失败": ("書き出し失敗", "Export Failed"),
     "导出完成": ("書き出し完了", "Export Finished"),
     "导出已取消": ("書き出しを中止しました", "Export cancelled"),
-    "取消2": ("", ""),
     "正在计算频谱图…": ("スペクトログラムを計算中…", "Computing spectrogram…"),
     # ------------------------------------------------- 画布上直接绘制的文案
     "未加载音频 —— 把 mp3 / wav / flac 拖进窗口，或点工具栏「打开音频」": (
@@ -757,7 +754,6 @@ _TABLE: dict[str, tuple[str, str]] = {
     "已打开 {name}": ("{name} を開きました", "Opened {name}"),
     "已保存": ("保存しました", "Saved"),
     "已导出图片：{path}": ("画像を書き出しました：{path}", "Image exported: {path}"),
-    "正在计算频谱图…": ("スペクトログラムを計算中…", "Computing spectrogram…"),
     "频谱图完成（{sec:.1f}s，{frames} 列）": (
         "スペクトログラム完了（{sec:.1f}s、{frames} 列）",
         "Spectrogram ready ({sec:.1f}s, {frames} frames)"),
@@ -863,15 +859,12 @@ _TABLE: dict[str, tuple[str, str]] = {
     "已设置循环起点，再按一次 L 设置终点": (
         "リピート開始を設定。もう一度 L で終了を設定します",
         "Loop start set; press L again to set the end"),
-    "开始导出": ("書き出し開始", "Start Export"),
-    "导出视频": ("動画を書き出す", "Export Video"),
     "约 {sec:.0f} 秒": ("約 {sec:.0f} 秒", "~{sec:.0f} s"),
     "约 {sec:.1f} 分钟": ("約 {sec:.1f} 分", "~{sec:.1f} min"),
     "统一 BPM": ("BPM を統一", "Unify BPM"),
     "未命名工程": ("名称未設定", "Untitled"),
     "（空）": ("（なし）", "(empty)"),
     "导入音频": ("音声を読み込む", "Import Audio"),
-    "打开工程": ("プロジェクトを開く", "Open Project"),
     "保存工程": ("プロジェクトを保存", "Save Project"),
     "保存失败": ("保存に失敗", "Save failed"),
     "导出当前帧": ("現在のフレームを書き出す", "Export Current Frame"),
@@ -894,7 +887,6 @@ _TABLE: dict[str, tuple[str, str]] = {
     "已是最新版（v{ver}）。\n最新 Release：{tag}": (
         "最新版です（v{ver}）。\n最新 Release：{tag}",
         "You're up to date (v{ver}).\nLatest release: {tag}"),
-    "正在导出…": ("書き出し中…", "Exporting…"),
     " 拍": (" 拍", " beats"),
     "V / B / R / Tab 切换「选择拖拽 / 放置音符 / 框选区间」三种鼠标模式\n"
     "放置模式：单击加点，按住拖动连续刷（一次撤销）\n"
@@ -905,7 +897,8 @@ _TABLE: dict[str, tuple[str, str]] = {
     "Ctrl+A 全选      Ctrl+C/V 复制粘贴      Ctrl+D 向后复制\n"
     "数字键 1~9 切类型      Q/W 上下换行\n"
     "Ctrl+滚轮 缩放      Shift+滚轮 平移      中键拖动 平移\n"
-    "L 设循环      M 节拍器      E 导出      Ctrl+Shift+V 导入视频": (
+    "L 设循环      M 节拍器      Ctrl+E 导出      Ctrl+Shift+V 导入视频\n"
+    "可在下方自定义常用快捷键。": (
         "V / B / R / Tab で「選択ドラッグ / ノーツ配置 / 範囲選択」を切替\n"
         "配置：クリックで追加、ドラッグで連続配置（1回で取消可）\n"
         "選択：空白ドラッグでノーツ選択、ドラッグで移動、右端で長押し化\n"
@@ -915,7 +908,8 @@ _TABLE: dict[str, tuple[str, str]] = {
         "Ctrl+A すべて選択      Ctrl+C/V コピー/貼り付け      Ctrl+D 後ろに複製\n"
         "数字 1~9 種類切替      Q/W 行移動\n"
         "Ctrl+ホイール ズーム      Shift+ホイール 平行移動      中ボタンドラッグ 平行移動\n"
-        "L リピート      M メトロノーム      E 書き出し      Ctrl+Shift+V 動画読み込み",
+        "L リピート      M メトロノーム      Ctrl+E 書き出し      Ctrl+Shift+V 動画読み込み\n"
+        "よく使うショートカットは下で変更できます。",
         "V / B / R / Tab: Select / Place notes / Select range\n"
         "Place: click to add, drag to paint (one undo)\n"
         "Select: drag empty space to box-select, drag notes to move, drag the right edge for holds\n"
@@ -925,7 +919,281 @@ _TABLE: dict[str, tuple[str, str]] = {
         "Ctrl+A select all      Ctrl+C/V copy/paste      Ctrl+D duplicate forward\n"
         "1–9 switch type      Q/W previous/next row\n"
         "Ctrl+wheel zoom      Shift+wheel pan      middle-drag pan\n"
-        "L loop      M metronome      E export      Ctrl+Shift+V import video"),
+        "L loop      M metronome      Ctrl+E export      Ctrl+Shift+V import video\n"
+        "Customize common shortcuts below."),
+    # 历史记录以中文原文存储，显示时才翻译。
+    "量化": ("クオンタイズ", "Quantize"),
+    "镜像": ("反転", "Mirror"),
+    "微调位置": ("位置を微調整", "Nudge notes"),
+    "换行": ("行を変更", "Change lane"),
+    "区间填充": ("範囲を埋める", "Fill range"),
+    "修改类型": ("種類を変更", "Change type"),
+    "调整长条": ("長押しを調整", "Resize hold"),
+    "粘贴": ("貼り付け", "Paste"),
+    "向后复制": ("後ろに複製", "Duplicate forward"),
+    "调整行顺序": ("行を並べ替え", "Reorder lanes"),
+    "删除类型": ("種類を削除", "Delete type"),
+    "切分 Beats 统计分段": ("拍数の集計区間を分割", "Split beat-count segment"),
+    "删除 Beats 统计分段": ("拍数の集計区間を削除", "Delete beat-count segment"),
+    "切分判定区分段": ("判定区間を分割", "Split target segment"),
+    "删除判定区分段": ("判定区間を削除", "Delete target segment"),
+    "写入判定区分段": ("判定区間に書き込む", "Apply to target segment"),
+    "载入判定区分段": ("判定区間の設定を適用", "Load target segment"),
+    "读取判定区分段": ("判定区間を読み込む", "Import target segments"),
+    "移动片段": ("クリップを移動", "Move clip"),
+    "放置音符": ("ノーツを配置", "Place notes"),
+    "删除音符": ("ノーツを削除", "Delete notes"),
+    "添加音符": ("ノーツを追加", "Add note"),
+    # 编辑、诊断、快捷键与控件提示
+    "\n\n请在「导出」面板里换一个目录（例如「视频」或桌面）后重试。": (
+        "\n\n「書き出し」で別のフォルダー（ビデオ、デスクトップなど）を選び、再試行してください。", "\n\nChoose a different folder in Export (such as Videos or Desktop) and try again."),
+    "PNG 序列：每次在所选目录中新建独立的 frames 子目录，避免覆盖已有图片。": (
+        "PNG 連番：既存の画像を上書きしないよう、毎回新しい frames サブフォルダーを作成します。", "PNG sequence: each export creates a separate frames subfolder to protect existing images."),
+    "修改": ("変更", "Edit"),
+    "修改特效参数": ("エフェクトの設定を変更", "Edit effect parameters"),
+    "修改特效强度": ("エフェクトの強さを変更", "Change effect intensity"),
+    "修改特效时长": ("エフェクトの長さを変更", "Change effect duration"),
+    "全部恢复默认": ("すべて既定値に戻す", "Reset all to defaults"),
+    "共 {n} 个状态，当前第 {i} 个；点击任意一行跳过去。": (
+        "全 {n} 状態、現在は {i} 番目。行をクリックするとその状態に移動します。", "State {i} of {n}. Click a row to jump to that state."),
+    "删除特效点": ("エフェクト点を削除", "Delete effect cue"),
+    "功能": ("機能", "Command"),
+    "包含的特效": ("含まれるエフェクト", "Effects in this cue"),
+    "双击一行（或选中后点「修改」），然后按下新的组合键即可；录制时按 Esc 取消、按 Backspace 清除绑定。\n带 ⚠ 标记的是和其它命令撞键的，改完记得看一眼。": (
+        "行をダブルクリックするか「変更」を選び、新しいキーの組み合わせを押してください。Esc で中止、Backspace で割り当てを解除します。\n⚠ は他のコマンドと重複するキーです。", "Double-click a row or select Edit, then press the new key combination. Esc cancels; Backspace clears the binding.\n⚠ marks shortcuts shared by multiple commands."),
+    "只对 VP9 / VP8 / MP4 这类有损编码有效": (
+        "VP9、VP8、MP4 などの非可逆圧縮でのみ有効", "Applies only to lossy encoding such as VP9, VP8 and MP4"),
+    "只重置格式与画面参数，输出路径保留": (
+        "形式と映像設定のみをリセットし、出力先は維持します", "Reset format and video settings only. Keep the output path."),
+    "在播放头新建": ("再生位置に追加", "Add at playhead"),
+    "导入失败": ("読み込み失敗", "Import failed"),
+    "导入样式包": ("スタイルパックを読み込む", "Import style pack"),
+    "导出已取消（已删除未完成的文件）": ("書き出しを中止しました（未完成のファイルは削除済み）", "Export cancelled. Incomplete files were removed."),
+    "导出时按倍数放大再缩回，边缘更干净；3× 明显更慢": (
+        "拡大描画後に縮小して輪郭を滑らかにします。3倍では処理に時間がかかります", "Render larger and scale down for smoother edges. 3× takes considerably longer."),
+    "导出样式包": ("スタイルパックを書き出す", "Export style pack"),
+    "已应用样式包：{name}": ("スタイルパックを適用：{name}", "Applied style pack: {name}"),
+    "已新建特效点 @ {t:.2f}s": ("{t:.2f} 秒にエフェクト点を追加", "Added effect cue at {t:.2f}s"),
+    "带透明通道：导入剪辑软件后直接叠在画面上": (
+        "透過あり：編集ソフトで映像に直接重ねられます", "Alpha channel: overlay directly on the video in your editor"),
+    "强度": ("強さ", "Intensity"),
+    "当前外观已存为新工程默认值": ("現在の外観を新規プロジェクトの既定値にしました", "Saved appearance as the default for new projects"),
+    "快捷键已保存": ("ショートカットを保存しました", "Shortcuts saved"),
+    "快捷键已保存，但有 {n} 组撞键": ("保存しましたが、{n} 組のキーが重複しています", "Shortcuts saved with {n} conflicting combinations"),
+    "快速（体积大 / 快）": ("高速（ファイル大）", "Fast (larger files)"),
+    "恢复默认": ("既定値に戻す", "Restore defaults"),
+    "我的样式": ("マイスタイル", "My style"),
+    "打不开 {path}：{error}": ("{path} を開けません：{error}", "Cannot open {path}: {error}"),
+    "按下新键…": ("新しいキーを押してください…", "Press a new key…"),
+    "按键": ("キー", "Key"),
+    "撞键：{pairs}": ("キーの重複：{pairs}", "Conflicts: {pairs}"),
+    "新建特效点": ("エフェクト点を追加", "Add effect cue"),
+    "无法写入输出位置": ("出力先に書き込めません", "Cannot write to output location"),
+    "无透明通道：导入后把混合模式设为「滤色 / 变亮」去掉黑底": (
+        "透過なし：編集ソフトでスクリーンまたは比較（明）を使うと黒背景を除去できます", "No alpha: use Screen or Lighten in your editor to remove the black background"),
+    "时长": ("長さ", "Duration"),
+    "时间": ("時刻", "Time"),
+    "最后一个音符之后再多留一点，剪辑时不容易切断": (
+        "最後のノーツの後に余白を付け、編集時の見切れを防ぎます", "Leave extra time after the last note so it is not cut off in editing"),
+    "有 {n} 个媒体文件解码失败：{files}": (
+        "{n} 個のメディアをデコードできませんでした：{files}", "Failed to decode {n} media files: {files}"),
+    "未选中特效点（工程里共 {n} 个）。双击时间轴「特效轨」空白处新建。": (
+        "エフェクト点が未選択です（全 {n} 点）。エフェクトトラックの空白をダブルクリックして追加できます。", "No cue selected ({n} in project). Double-click an empty area of the effects track to add one."),
+    "样式包已保存：{name}": ("スタイルパックを保存：{name}", "Saved style pack: {name}"),
+    "添加": ("追加", "Add"),
+    "添加特效": ("エフェクトを追加", "Add effect"),
+    "清除绑定": ("割り当て解除", "Clear binding"),
+    "点一下就套用尺寸与帧率；帧率越高文件越大，卡点条一般 60fps 足够顺。": (
+        "サイズとフレームレートを適用します。高いほどファイルが大きくなります。通常は 60 fps で十分滑らかです。", "Apply size and frame rate. Higher rates increase file size; 60 fps is usually smooth enough."),
+    "特效只在「特效轨」上的特效点处触发；多条特效会叠加播放，导出视频时同样生效。": (
+        "エフェクトトラック上の点で発動します。複数のエフェクトを重ねられ、書き出しにも反映されます。", "Effects trigger at cues on the effects track. Multiple effects can play together and are included in exports."),
+    "特效点": ("エフェクト点", "Effect cue"),
+    "特效点 #{i} @ {t:.2f}s · {n} 条特效": (
+        "エフェクト点 #{i}・{t:.2f} 秒・{n} 個のエフェクト", "Cue #{i} at {t:.2f}s · Effects: {n}"),
+    "特效轨": ("エフェクトトラック", "Effects track"),
+    "特效轨：双击这里添加一个特效点": ("エフェクトトラック：ダブルクリックで点を追加", "Effects track: double-click to add a cue"),
+    "移动特效点": ("エフェクト点を移動", "Move effect cue"),
+    "移除": ("削除", "Remove"),
+    "移除特效": ("エフェクトを削除", "Remove effect"),
+    "编辑特效": ("エフェクトを編集", "Edit effect"),
+    "自动保存失败：{error}": ("自動保存に失敗しました：{error}", "Autosave failed: {error}"),
+    "自定义快捷键": ("ショートカットの設定", "Customize shortcuts"),
+    "自定义快捷键…": ("ショートカットの設定…", "Customize shortcuts…"),
+    "菜单命令": ("メニューコマンド", "Menu command"),
+    "设置读写失败：{error}": ("設定の読み書きに失敗しました：{error}", "Cannot read or write settings: {error}"),
+    "说明": ("説明", "Description"),
+    "预计 {dur:.1f}s · {frames} 帧 · 约 {size:.0f} MB（{w}×{h}@{fps}fps，内容不同会有差异）": (
+        "約 {dur:.1f} 秒・{frames} フレーム・約 {size:.0f} MB（{w}×{h}@{fps}fps、内容により変動）", "Est. {dur:.1f}s · {frames} frames · ~{size:.0f} MB ({w}×{h}@{fps}fps, varies by content)"),
+    "频谱生成失败：{error}": ("スペクトログラム生成失敗：{error}", "Spectrogram failed: {error}"),
+    "（未绑定）": ("（未割り当て）", "(Unassigned)"),
+    "A/B/C 最高点": ("A/B/C の最高点", "Peak heights A/B/C"),
+    "Beats 计数": ("拍数表示", "Beat counter"),
+    "上一行": ("前の行", "Previous lane"),
+    "下一行": ("次の行", "Next lane"),
+    "位置": ("位置", "Position"),
+    "全屏闪白": ("全画面白フラッシュ", "White flash"),
+    "全选音符": ("すべてのノーツを選択", "Select all notes"),
+    "分模式设置最高点": ("モード別に最高点を設定", "Set peak heights per mode"),
+    "切分片段": ("クリップを分割", "Split clip"),
+    "切换鼠标模式": ("マウスモードを切替", "Cycle mouse tools"),
+    "删除": ("削除", "Delete"),
+    "删除选中音符 / 片段": ("選択ノーツ／クリップを削除", "Delete selected notes or clip"),
+    "判定点扩散": ("判定点から拡散", "Burst from target"),
+    "前进": ("進む", "Seek forward"),
+    "历史": ("履歴", "History"),
+    "发光脉冲": ("発光パルス", "Glow pulse"),
+    "变色渐入": ("色のフェードイン", "Color fade-in"),
+    "另存为": ("名前を付けて保存", "Save as"),
+    "后退": ("戻る", "Seek backward"),
+    "向后复制一份": ("後ろに複製", "Duplicate forward"),
+    "吸附开关": ("スナップ切替", "Toggle snapping"),
+    "回到开头": ("先頭に戻る", "Go to start"),
+    "回到开头（Home）": ("先頭に戻る（Home）", "Go to start (Home)"),
+    "圆点膨胀时长": ("円の拡大時間", "Dot expansion duration"),
+    "复制音符": ("ノーツをコピー", "Copy notes"),
+    "媒体恢复失败": ("メディアの復元失敗", "Media recovery failed"),
+    "存为新工程默认外观": ("新規プロジェクトの既定の外観に設定", "Save as default appearance"),
+    "导入样式包（.rbarstyle）…": ("スタイルパックを読み込む（.rbarstyle）…", "Import style pack (.rbarstyle)…"),
+    "导出样式包（.rbarstyle）…": ("スタイルパックを書き出す（.rbarstyle）…", "Export style pack (.rbarstyle)…"),
+    "快捷预设": ("クイックプリセット", "Quick presets"),
+    "打点": ("打点", "Tap note"),
+    "拍 1": ("拍 1", "Beat 1"),
+    "撤销（菜单项）": ("元に戻す（メニュー）", "Undo (menu)"),
+    "播放 / 暂停": ("再生／一時停止", "Play / pause"),
+    "放大": ("拡大", "Zoom in"),
+    "放置音符模式": ("ノーツ配置モード", "Draw notes"),
+    "整体放大时长": ("全体の拡大時間", "Overall expansion duration"),
+    "无法插入": ("挿入できません", "Cannot insert"),
+    "未选中音频片段": ("音声クリップ未選択", "No audio clip selected"),
+    "框选区间模式": ("範囲選択モード", "Range selection"),
+    "横向扫光": ("横方向の光の帯", "Horizontal sweep"),
+    "正在准备媒体，请稍后播放": ("メディアを準備中です。しばらくお待ちください", "Preparing media. Please wait before playing."),
+    "特效": ("エフェクト", "Effects"),
+    "画面震动": ("画面の揺れ", "Screen shake"),
+    "粘贴到这里": ("ここに貼り付け", "Paste here"),
+    "粘贴音符": ("ノーツを貼り付け", "Paste notes"),
+    "缩小": ("縮小", "Zoom out"),
+    "缩放适应": ("全体を表示", "Zoom to fit"),
+    "胶囊最高点": ("カプセルの最高点", "Capsule peak height"),
+    "胶囊膨胀时长": ("カプセルの拡大時間", "Capsule expansion duration"),
+    "设置循环 A / B": ("A/B ループを設定", "Set A/B loop"),
+    "跳到选中段起点": ("選択区間の先頭に移動", "Jump to selected segment start"),
+    "选中音符上移一行": ("選択ノーツを 1 行上へ", "Move selected notes up one lane"),
+    "选中音符下移一行": ("選択ノーツを 1 行下へ", "Move selected notes down one lane"),
+    "选中音符向右微调": ("選択ノーツを少し右へ", "Nudge selected notes right"),
+    "选中音符向左微调": ("選択ノーツを少し左へ", "Nudge selected notes left"),
+    "选择 / 拖拽模式": ("選択／ドラッグモード", "Select / drag"),
+    "重做（菜单项）": ("やり直し（メニュー）", "Redo (menu)"),
+    "镜像选中区间": ("選択範囲を反転", "Mirror selection"),
+    "音符 0": ("ノーツ 0", "Notes 0"),
+    "A：圆点膨胀的整段时长（命中前一半渐大、命中后一半渐小）": (
+        "A：円が拡大して戻るまでの時間。判定の前後に半分ずつ配分", "A: total dot pulse duration, split evenly before and after impact"),
+    "B：抖动持续多久（从命中开始衰减到 0）": ("B：判定後、揺れが収まるまでの時間", "B: time for shake to fade after impact"),
+    "B：抖动的频率，越低越晃、越高越碎": (
+        "B：揺れの周波数。低いとゆっくり、高いと細かく揺れます", "B: shake frequency. Lower values sway; higher values vibrate faster."),
+    "B：整体放大的整段时长（命中前一半渐大、命中后一半渐小）": (
+        "B：全体の拡大と縮小の時間。判定の前後に半分ずつ配分", "B: total zoom pulse duration, split evenly before and after impact"),
+    "一个节拍内「上升」占的比例，剩下的是下落段": (
+        "1 拍のうち上昇に使う割合。残りは下降時間です", "Fraction of each beat spent rising. The remainder is spent falling."),
+    "两端圆点的常态半径（相对条高）；嫌小就调大": (
+        "両端の円の半径（バーの高さに対する比率）", "Resting radius of both dots relative to bar height"),
+    "仅哑铃判定点生效：这类音符命中时，长条下沉到浅处还是深处、以及用哪种命中反馈动画。默认按尺寸给建议，可手动指定。": (
+        "ダンベル専用。ノーツごとに沈み込みの深さと反応を選べます。サイズ別の推奨値を変更できます。", "Dumbbell only: choose dip depth and hit feedback for this note type, overriding the size-based suggestion."),
+    "以左边输入的时间为界，把所在的段一分为二（两段先沿用同一套配置）": (
+        "左の時刻で区間を分割します。両方に同じ設定を引き継ぎます", "Split the segment at the time on the left. Both parts inherit its settings."),
+    "光晕半径 = 判定菱形半径 × 该倍率": ("光彩の半径＝判定ひし形の半径×倍率", "Glow radius = target diamond radius × multiplier"),
+    "关闭时只显示当前判定区样式相关的选项，避免误调无关参数": (
+        "オフにすると現在の判定スタイルの設定だけを表示します", "Turn off to show only settings for the current target style"),
+    "切分点的目标时间；可以直接输入或点「取播放头」": (
+        "分割位置を入力するか、再生位置を取得してください", "Enter the split time or use the playhead position"),
+    "判定菱形描边宽度（× 半径；0 = 无描边）": (
+        "ひし形の輪郭幅（半径に対する倍率、0 で非表示）", "Diamond outline width relative to radius; 0 hides it"),
+    "判定菱形整体透明度": ("判定ひし形全体の不透明度", "Overall target diamond opacity"),
+    "动画 A（浅）：胶囊最低点 = 中轴往下多少倍半长；1.0 正好到下圆点": (
+        "A（浅い）：中心軸からの下降量。1.0 で下の円に到達", "A (shallow): dip below the axis in half-lengths. 1.0 reaches the lower dot."),
+    "动画 A：命中瞬间两侧圆点的膨胀倍率": ("A：判定時の両端の円の拡大倍率", "A: dot growth factor at impact"),
+    "动画 B（深）：胶囊最低点；>1 表示穿过下圆点": (
+        "B（深い）：最低点。1 より大きいと下の円を超えます", "B (deep): values above 1 move past the lower dot"),
+    "动画 B：命中瞬间整体的放大倍率": ("B：判定時の全体の拡大倍率", "B: overall zoom factor at impact"),
+    "动画 B：命中瞬间的抖动幅度（相对条高）": (
+        "B：判定時の揺れ幅（バーの高さに対する比率）", "B: shake amplitude relative to bar height at impact"),
+    "动画 C（微）：只轻轻下压一点，命中时没有任何特效": (
+        "C（微小）：軽く沈むだけで判定時の追加効果はありません", "C (subtle): a small dip with no extra hit effect"),
+    "勾选后判定菱形画在横向中轴线之前，中轴线会盖在菱形上方；只在「菱形」判定区样式下生效": (
+        "ひし形モードで中心線をひし形より手前に描画します", "Draw the axis over the diamond in diamond mode only"),
+    "勾选时描边用各音符类型自己的描边色，忽略上面的颜色": (
+        "有効にすると上の色ではなく、各ノーツ固有の輪郭色を使用します", "Use each note type’s outline color instead of the color above"),
+    "叠在判定菱形之上、音符之下的小菱形（无描边）": (
+        "判定ひし形の上、ノーツの下に輪郭のない小型ひし形を表示", "Small borderless diamond above the target and below the notes"),
+    "只影响 Beats 数值；没分段时三种都一样": (
+        "拍数の値にのみ適用。区間がなければ 3 モードとも同じです", "Affects the beat count only. Without segments all three modes are equivalent."),
+    "命中到底部时胶囊自身的轻微膨胀倍率": ("カプセルが最低点に達したときの拡大倍率", "Capsule growth factor at the bottom of its motion"),
+    "命中前多久开始向该 Beat 的颜色渐变": (
+        "判定の何秒前からノーツの色に変化し始めるか", "How long before impact to start blending into the note color"),
+    "哑铃与胶囊的描边颜色": ("ダンベルとカプセルの輪郭色", "Outline color for the dumbbell and capsule"),
+    "哑铃式：上下两个圆点 + 竖杆 + 一根随 Beat 上下滑动的长条，到达最低点时正好是 Beat 命中判定区的瞬间": (
+        "上下の円と縦棒の間をカプセルが拍に合わせて動き、最低点で判定します", "Two dots joined by a rod. The capsule moves with the beat and reaches the bottom on impact."),
+    "哑铃整体大小：圆点、胶囊、杆宽、长度一起缩放": (
+        "円、カプセル、棒の幅と長さをまとめて拡大縮小します", "Scale the dots, capsule, rod width and length together"),
+    "哑铃本体的常驻颜色（命中时会按音符颜色短暂染色）": (
+        "通常のダンベル色。判定時は一時的にノーツ色になります", "Base dumbbell color, briefly tinted by the note at impact"),
+    "哑铃长度：中轴到上下圆点的距离（相对条高）；始终以 Beat 中轴上下对称": (
+        "中心軸から各円までの距離。バーの高さに対して上下対称に指定します", "Distance from the center axis to each dot, relative to bar height and symmetric about the axis"),
+    "字号，相对节奏条高度": ("バーの高さに対する文字サイズ", "Font size relative to bar height"),
+    "开启后显示成 \"Phase 2   BEAT 12\"": (
+        "「Phase 2   BEAT 12」のように表示します", "Show the phase, for example “Phase 2   BEAT 12”"),
+    "把下面这些判定区参数复制进选中的段落": ("下の判定設定を選択中の区間にコピーします", "Copy these target settings into the selected segment"),
+    "把当前外观保存为今后新建工程的初始外观（不影响已有工程）": (
+        "新規プロジェクトの既定の外観にします。既存のプロジェクトは変わりません", "Use this appearance for new projects without changing existing ones"),
+    "把选中段落的参数载入面板，方便继续编辑": (
+        "選択した区間の設定をパネルに読み込んで編集します", "Load the selected segment’s settings into the panel for editing"),
+    "描边宽度倍率，0 = 不描边": ("輪郭幅の倍率。0 で非表示", "Outline width multiplier; 0 hides it"),
+    "描边宽度；0 = 不描边": ("輪郭の幅。0 で非表示", "Outline width; 0 hides it"),
+    "描边透明度": ("輪郭の不透明度", "Outline opacity"),
+    "整段过渡时长（边界前后各一半）": ("境界の前後に半分ずつ配分する切替時間", "Total transition time, split evenly across the boundary"),
+    "显示在角落的自由输入文字": ("隅に表示する任意の文字列", "Custom text displayed in a corner"),
+    "横向位置（0=最左，1=最右；文字以该点为锚）": ("文字の基準点の横位置（0＝左端、1＝右端）", "Horizontal anchor of the text: 0 left, 1 right"),
+    "灰块描边宽度 = 音符描边宽度 × 该倍率（0 = 无描边）": (
+        "残像の輪郭幅＝ノーツの輪郭幅×倍率（0 で非表示）", "Ghost outline width = note outline width × multiplier; 0 hides it"),
+    "相对判定菱形半径；0 = 不显示": ("判定ひし形の半径に対する比率。0 で非表示", "Relative to target diamond radius; 0 hides it"),
+    "离开空闲：从最高点落向下一拍的时间（想「快速落下」就调小）": (
+        "待機位置から次の拍へ下降する時間。短いほど速く落ちます", "Time to drop from idle to the next beat. Lower values drop faster."),
+    "第 1 拍（beat 0）在时间轴上的位置；只作用于当前选中的音频片段": (
+        "選択中の音声クリップの第 1 拍（beat 0）の時間軸上の位置", "Timeline position of the first beat (beat 0) for the selected audio clip only"),
+    "纵向位置（0=最上，1=最下）": ("縦位置（0＝上端、1＝下端）", "Vertical position: 0 top, 1 bottom"),
+    "线宽，相对条高": ("バーの高さに対する線幅", "Line width relative to bar height"),
+    "缓入缓出的强度：0 = 等同于匀速，1 = 最明显的减速": (
+        "イージングの強さ。0 は等速、1 は最も強い減速", "Easing strength: 0 for constant speed, 1 for maximum slowdown"),
+    "胶囊在两端的速度曲线；最低点就是命中点": (
+        "両端でのカプセルの速度曲線。最低点で判定します", "Capsule speed curve at each end. The lowest point is the hit position."),
+    "胶囊常态最高点（也是空闲停留位置），相对半个哑铃长度": (
+        "カプセルの通常の最高点兼待機位置。ダンベルの半分の長さを基準に指定します", "Resting capsule peak and idle position, relative to half the dumbbell length"),
+    "胶囊膨胀的整段时长（命中前一半渐大、命中后一半渐小）": (
+        "カプセルの拡大と縮小の合計時間。判定の前後に半分ずつ配分", "Total capsule pulse duration, split evenly before and after impact"),
+    "距下一颗 Beat 超过这么久时，长条停止往复、静止在最高点": (
+        "次の拍までの間隔がこの値を超えると、最高点で待機します", "Pause at the peak if the next beat is farther away than this interval"),
+    "边框粗细，相对进度条高度": ("進捗バーの高さに対する枠線の太さ", "Border width relative to progress bar height"),
+    "过了判定点之后的速度倍率；1 = 与判定点前一致，越大越快离场": (
+        "判定後の速度倍率。1 は判定前と同じで、値が大きいほど速く退場します", "Speed multiplier after crossing the target. 1 keeps the approach speed; higher exits faster."),
+    "进入空闲：从最低点缓慢升回最高点的时间（想「慢慢升」就调大）": (
+        "最低点から待機位置まで上昇する時間。長いほどゆっくり上がります", "Time to rise from the lowest point to idle. Larger values rise more slowly."),
+    "音符 / 水印 / 计数字号的整体缩放基准。调「条带尺寸」只换画布，不会把 Beat 和字体一起放大；要让内容 visibly 更大，用这个滑杆。": (
+        "ノーツ、透かし、カウンターの表示倍率。バーのサイズ変更はキャンバスだけに適用されます", "Scale notes, watermark and counter together. Bar dimensions change the canvas, not the content."),
+    "没有可用的音视频轨道。": ("再生できる音声または映像トラックがありません。", "No usable audio or video tracks."),
+    "插入点位于片段内部，请先切分片段或选择片段边界。": (
+        "クリップ内には挿入できません。先に分割するか、境界を選択してください。", "Split the clip first or select a clip boundary."),
+    "没找到 {name}，请在「设置」标签里指定路径。": (
+        "{name} が見つかりません。「設定」でパスを指定してください。", "Cannot find {name}. Set its path in Settings."),
+    "选择 {name}": ("{name} を選択", "Select {name}"),
+    "正在导入：{name} …": ("読み込み中：{name} …", "Importing {name} …"),
+    "已{mode}：{name}（{duration:.1f}s，{kind}）　时间轴共 {n} 段 / {total:.1f}s": (
+        "{mode}：{name}（{duration:.1f} 秒、{kind}）　全 {n} クリップ / {total:.1f} 秒", "{mode}: {name} ({duration:.1f}s, {kind}) · {n} clips / {total:.1f}s"),
+    "　保留了 {n} 个未绑定音符": ("　未割り当てのノーツを {n} 個保持しました", " · Kept {n} unbound notes"),
+    "替换并载入": ("置換して読み込み", "Replaced and loaded"),
+    "视频+分离音频": ("動画と分離音声", "Video + separate audio"),
+    "视频（无声）": ("動画（音声なし）", "Video (silent)"),
+    "初始状态": ("初期状態", "Initial state"),
+    "恢复自动保存": ("自動保存から復元", "Restore autosave"),
 }
 
 
@@ -954,12 +1222,22 @@ def trf(template: str, **kw) -> str:
 
 
 # ------------------------------------------------------------------ 控件树翻译
-def _remember(obj, current: str) -> str:
-    """第一次翻译时记下原文，之后都从原文重译。"""
-    orig = obj.property("_zh")
-    if not isinstance(orig, str) or not orig:
-        obj.setProperty("_zh", current)
-        return current
+# Some controls are constructed with tr() when starting in English or Japanese.
+# Remember the original key, not the already translated label, on the first pass.
+_SOURCE = {(lang, value): key for key, translations in _TABLE.items()
+           for lang, value in zip(("ja", "en"), translations)}
+
+
+def _source(current: str) -> str:
+    return current if current in _TABLE else _SOURCE.get((_LANG, current), current)
+
+
+def _remember(obj, name: str, current: str) -> str:
+    key = "_zh_" + name
+    orig = obj.property(key)
+    if not isinstance(orig, str) or current not in (orig, *_TABLE.get(orig, ())):
+        orig = _source(current)
+        obj.setProperty(key, orig)
     return orig
 
 
@@ -970,13 +1248,13 @@ def _set(obj, getter, setter) -> None:
         return
     if not isinstance(cur, str) or not cur:
         return
-    orig = _remember(obj, cur)
+    orig = _remember(obj, getter.__name__, cur)
     new = tr(orig)
     if new != cur:
         try:
             setter(new)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.debug("控件翻译失败：%s", exc)
 
 
 def translate_tree(root) -> None:
@@ -999,8 +1277,8 @@ def translate_tree(root) -> None:
                 cur = w.itemText(i)
                 orig = w.itemData(i, Qt.UserRole + 7)
                 if not isinstance(orig, str) or not orig:
-                    orig = cur
-                    w.setItemData(i, cur, Qt.UserRole + 7)
+                    orig = _source(cur)
+                    w.setItemData(i, orig, Qt.UserRole + 7)
                 new = tr(orig)
                 if new != cur:
                     w.setItemText(i, new)
@@ -1010,18 +1288,15 @@ def translate_tree(root) -> None:
                 cur = it.text()
                 orig = it.data(Qt.UserRole + 7)
                 if not isinstance(orig, str) or not orig:
-                    orig = cur
-                    it.setData(Qt.UserRole + 7, cur)
+                    orig = _source(cur)
+                    it.setData(Qt.UserRole + 7, orig)
                 new = tr(orig)
                 if new != cur:
                     it.setText(new)
         if isinstance(w, QTabWidget):
             for i in range(w.count()):
                 cur = w.tabText(i)
-                orig = w.tabBar().tabData(i)
-                if not isinstance(orig, str) or not orig:
-                    orig = cur
-                    w.tabBar().setTabData(i, cur)
+                orig = _remember(w.widget(i), "tabText", cur)
                 new = tr(orig)
                 if new != cur:
                     w.setTabText(i, new)
@@ -1033,11 +1308,12 @@ def translate_tree(root) -> None:
                 cur = it.text()
                 orig = it.data(Qt.UserRole + 7)
                 if not isinstance(orig, str) or not orig:
-                    orig = cur
-                    it.setData(Qt.UserRole + 7, cur)
+                    orig = _source(cur)
+                    it.setData(Qt.UserRole + 7, orig)
                 new = tr(orig)
                 if new != cur:
                     it.setText(new)
     for act in root.findChildren(QAction):
         _set(act, act.text, act.setText)
         _set(act, act.toolTip, act.setToolTip)
+        _set(act, act.statusTip, act.setStatusTip)

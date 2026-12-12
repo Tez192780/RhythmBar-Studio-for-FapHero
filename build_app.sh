@@ -19,12 +19,8 @@ if [ ! -x .venv/bin/python ]; then
   "$PYTHON_BIN" -m venv .venv
 fi
 
-# ---- 1. 安装依赖（PySide6 / numpy）----
-.venv/bin/python -m pip install --upgrade pip
-.venv/bin/python -m pip install -r requirements.txt
-
-# ---- 2. 安装 PyInstaller（Python 3.14 需要 >= 6.16）----
-.venv/bin/python -m pip install "pyinstaller>=6.16"
+# ---- 安装运行及构建依赖 ----
+.venv/bin/python -m pip install -r requirements-build.txt
 
 # ---- 3. 生成图标：assets/icon_256.png -> build/mac_icon.icns ----
 # .app 只认 .icns；用系统自带的 sips/iconutil 转换，不用装任何东西。
@@ -46,10 +42,11 @@ iconutil -c icns build/icon.iconset -o build/mac_icon.icns
 # ---- 5. ad-hoc 代码签名（免 Apple 开发者账号）----
 # 签过名的包被 Gatekeeper 拦的时候用「右键 → 打开」就能过；不签则可能报“已损坏”。
 codesign --force --deep --sign - dist/RhythmBarStudio.app
+codesign --verify --deep --strict dist/RhythmBarStudio.app
 
 # ---- 6. 打 zip（ditto 保留 .app 里的符号链接和属性，比 zip 稳）----
 VER="$(.venv/bin/python -c "from rbar import __version__; print(__version__)")"
-ARCH="$(uname -m)"
+ARCH="$(.venv/bin/python -c 'import platform; print(platform.machine())')"
 ZIP="RhythmBar-Studio-v${VER}-macOS-${ARCH}.zip"
 rm -f "dist/${ZIP}"
 ditto -c -k --keepParent dist/RhythmBarStudio.app "dist/${ZIP}"
