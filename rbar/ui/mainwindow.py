@@ -461,6 +461,7 @@ class MainWindow(QMainWindow):
         self.panel_chart.autoBpmRequested.connect(self.auto_bpm)
         self.panel_chart.clipSplitRequested.connect(self.split_selected_clip)
         self.panel_style.changed.connect(self.on_visual_changed)
+        self.panel_style.saveAsDefaultRequested.connect(self._save_theme_as_default)
         self.panel_stats.changed.connect(self.on_visual_changed)
         self.panel_stats.renderChanged.connect(self._capture_export_defaults)
         self.panel_style.seekRequested.connect(self.seek)
@@ -609,6 +610,12 @@ class MainWindow(QMainWindow):
         self.settings.theme = self.doc.project.theme.to_dict()
         self._schedule_config_save()
 
+    def _save_theme_as_default(self) -> None:
+        """用户主动点击"存为新工程默认外观"时调用；写入配置文件并提示。"""
+        self._capture_theme_defaults()
+        self.settings.save()
+        self.statusBar().showMessage(i18n.tr("当前外观已存为新工程默认值"), 3000)
+
     def _capture_export_defaults(self) -> None:
         if not getattr(self, "_ui_ready", False):
             return
@@ -694,7 +701,8 @@ class MainWindow(QMainWindow):
         self._update_counts()
 
     def on_visual_changed(self) -> None:
-        self._capture_theme_defaults()
+        # 外观改动只刷新显示，不再自动覆盖"新工程默认外观"设置；
+        # 用户须在"外观"面板点"存为默认外观"才会更新配置文件。
         self.timeline.update()
         self.preview.update()
 
@@ -1983,13 +1991,24 @@ class MainWindow(QMainWindow):
         return self.save_project()
 
     @staticmethod
+    def _canonical_project_path(path: str) -> str:
+        """剥离所有自动保存后缀，返回原始工程路径，防止文件名套娃。"""
+        p = os.path.abspath(path)
+        suffix = ".autosave" + PROJECT_EXT
+        while p.lower().endswith(suffix.lower()):
+            p = p[: -len(suffix)]
+        return p
+
+    @staticmethod
     def _autosave_path(path: str) -> str:
-        return os.path.abspath(path) + ".autosave" + PROJECT_EXT
+        # 先还原到原始路径再加后缀，避免反复追加产生套娃文件名
+        canonical = MainWindow._canonical_project_path(path)
+        return canonical + ".autosave" + PROJECT_EXT
 
     @classmethod
     def _cleanup_autosaves(cls, path: str) -> None:
         """Keep one autosave, promoting the newest legacy nested file first."""
-        path = os.path.abspath(path)
+        path = cls._canonical_project_path(path)
         base = os.path.basename(path)
         keep = base + ".autosave" + PROJECT_EXT
         d = os.path.dirname(path)
@@ -2034,10 +2053,17 @@ class MainWindow(QMainWindow):
             pass
 
     def _autosave(self) -> None:
+        # 未改动时跳过，避免无意义写盘
+        if not self.doc.dirty:
+            return
         p = self.doc.project.path
+        # 若当前路径本身是自动保存文件（例如用户手动打开了它），
+        # 先还原到原始工程路径再计算自动保存路径，防止文件名套娃。
+        if p:
+            p = self._canonical_project_path(p)
         try:
             if p:
-                auto = self._autosave_path(os.path.abspath(p))
+                auto = self._autosave_path(p)
                 self.doc.project.save(auto, update_path=False)
                 self._cleanup_autosaves(p)
             else:

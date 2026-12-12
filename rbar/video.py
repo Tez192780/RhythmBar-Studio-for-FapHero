@@ -124,7 +124,10 @@ class Filmstrip:
                          self.thumb_w * 4, QImage.Format_RGBA8888)
             got = (img, arr)                 # 保住底层内存，QImage 不拷贝
             if len(self._qimages) > 4000:
-                self._qimages.clear()
+                # 保留索引最大（最近访问）的 2000 个，丢弃最旧的一半
+                keys = sorted(self._qimages.keys())
+                for k in keys[:2000]:
+                    del self._qimages[k]
             self._qimages[i] = got
         return got[0]
 
@@ -143,9 +146,9 @@ def extract_filmstrip(
     path: str,
     info: VideoInfo | None = None,
     ffmpeg: str = "",
-    target_fps: float = 4.0,
+    target_fps: float = 12.0,   # 与 mainwindow.FILMSTRIP_FPS 保持一致
     thumb_h: int = 72,
-    max_frames: int = 1500,
+    max_frames: int = 3000,     # 与 mainwindow.FILMSTRIP_MAX_FRAMES 保持一致
     progress: Callable[[int, int], None] | None = None,
     is_cancelled: Callable[[], bool] | None = None,
 ) -> Filmstrip:

@@ -18,19 +18,30 @@ CONFIG_NAME = "rbar_settings.json"
 def _config_dir() -> str:
     """配置文件目录。
 
-    源码运行：当前目录（方便直接看/改 rbar_settings.json）；
-    macOS 打包版：从 Finder 启动 .app 时 cwd 是 /（只读、也写不进去），
-    改用 ~/Library/Application Support/RhythmBarStudio/。
+    使用系统标准的用户配置目录，不随启动路径变化：
+      Windows  → %APPDATA%\\RhythmBarStudio\\
+      macOS    → ~/Library/Application Support/RhythmBarStudio/
+      Linux等  → ~/.config/RhythmBarStudio/
+
+    兼容：若标准目录里没有配置文件，但当前目录有旧版 rbar_settings.json，
+    则在首次读取时由调用方迁移（AppSettings._migrate_legacy_config 负责）。
     """
-    if sys.platform == "darwin" and getattr(sys, "frozen", False):
+    if sys.platform == "win32":
+        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+        d = os.path.join(base, APP)
+    elif sys.platform == "darwin":
         d = os.path.join(os.path.expanduser("~"), "Library",
                          "Application Support", APP)
-        try:
-            os.makedirs(d, exist_ok=True)
-            return d
-        except OSError:
-            pass
-    return os.getcwd()
+    else:
+        xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
+            os.path.expanduser("~"), ".config")
+        d = os.path.join(xdg, APP)
+    try:
+        os.makedirs(d, exist_ok=True)
+        return d
+    except OSError:
+        # 目录创建失败（极少见），回退到当前目录以保持可用性
+        return os.getcwd()
 
 
 def skins_dir() -> str:
@@ -91,9 +102,29 @@ class AppSettings:
         self.export: dict | None = None
 
         self.config_path = os.path.join(_config_dir(), CONFIG_NAME)
+        self._migrate_legacy_config()
         self._load_file()
         if not os.path.isfile(self.config_path):
             self._save_file()          # 首次启动就在当前目录落地一个可读可改的配置
+
+    def _migrate_legacy_config(self) -> None:
+        """把旧版本放在启动目录里的 rbar_settings.json 迁移到标准配置目录。
+
+        只在标准目录里还没有配置文件、且当前目录有旧配置时才迁移，迁移后原文件保留
+        （不删除，避免同一份代码目录被多人/多机使用时误删他人的配置）。
+        """
+        if os.path.isfile(self.config_path):
+            return                              # 标准位置已有配置，不覆盖
+        legacy = os.path.join(os.getcwd(), CONFIG_NAME)
+        if legacy == self.config_path:
+            return                              # 两个路径相同（回退情况）
+        if not os.path.isfile(legacy):
+            return
+        try:
+            import shutil
+            shutil.copy2(legacy, self.config_path)
+        except OSError:
+            pass
 
     # ------------------------------------------------------------ 配置文件
     def _load_file(self) -> None:

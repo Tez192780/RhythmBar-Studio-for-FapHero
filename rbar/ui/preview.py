@@ -30,7 +30,10 @@ class PreviewWidget(QWidget):
         self._renderer = BarRenderer(doc.project)
 
     def set_position(self, ms: float) -> None:
-        self.t_ms = float(ms)
+        new = float(ms)
+        if abs(new - self.t_ms) < 0.5:   # 时间变化不足 0.5ms 时跳过重绘，消除暂停时的空转
+            return
+        self.t_ms = new
         self.update()
 
     def set_safe_area(self, on: bool) -> None:
@@ -163,8 +166,13 @@ class SpectrumWidget(QWidget):
         return self._edges
 
     def set_position(self, ms: float, playing: bool) -> None:
-        self.t_ms = float(ms)
-        self.playing = bool(playing)
+        new = float(ms)
+        playing = bool(playing)
+        # 暂停且时间没变时跳过重新计算，避免每 16ms 空跑 FFT
+        if not playing and abs(new - self.t_ms) < 0.5 and playing == self.playing:
+            return
+        self.t_ms = new
+        self.playing = playing
         if self.samples is not None:
             self._compute()
         self.update()
@@ -285,7 +293,10 @@ class RefFrameWidget(QWidget):
             self._timer.stop()
             self._last_precise_key = -1
         else:
-            key = int(self.t_ms // 40)
+            # key 步长与胶片条实际步长对齐；无胶片时退化到 83ms（≈12fps）
+            _clip, fs, _src = self._active()
+            step = int(fs.step_ms) if (fs is not None and getattr(fs, "step_ms", 0) > 0) else 83
+            key = int(self.t_ms // step)
             # 只有位置真的换了格子才重启计时器；主窗口每 16ms 调一次 set_playhead，
             # 无脑 start() 会让 320ms 单次定时器永远不触发。
             if key != self._last_precise_key:

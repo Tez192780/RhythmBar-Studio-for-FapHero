@@ -6,7 +6,7 @@ import copy
 import json
 import os
 import uuid
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left, bisect_right, insort as _bisect_insort
 from dataclasses import dataclass, asdict, field
 
 from .theme import Theme
@@ -70,8 +70,15 @@ class Chart:
         self.max_dur = md
 
     def add(self, note: Note) -> Note:
-        self.notes.append(note)
-        self.sort()
+        # 用有序插入替代每次全排序，单次插入 O(n) 而非 O(n log n)
+        # 按 (t, lane) 有序插入 notes，同步维护 _times
+        keys = [(n.t, n.lane) for n in self.notes]
+        key = (note.t, note.lane)
+        idx = bisect_left(keys, key)
+        self.notes.insert(idx, note)
+        self._times.insert(idx, note.t)
+        if note.dur > self.max_dur:
+            self.max_dur = note.dur
         return note
 
     def add_many(self, notes: list[Note]) -> None:
@@ -568,8 +575,22 @@ class Project:
         d["video_path"] = self._rel(self.video_path, base)
         for cd, raw in zip(d["clips"], self.clips):
             cd["path"] = self._rel(raw.path, base)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(d, f, ensure_ascii=False, indent=1)
+        # 导出输出路径是本机绝对路径，不写进工程文件（换机器会出错）
+        if "export" in d and isinstance(d["export"], dict):
+            d["export"].pop("output", None)
+        # 原子写：先写临时文件再替换，防止写入中断损坏工程文件
+        tmp = path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(d, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                if os.path.isfile(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
+            raise
         if update_path:
             self.path = path
 

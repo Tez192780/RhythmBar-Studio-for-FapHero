@@ -143,9 +143,28 @@ class BarRenderer:
         self._image_cache: dict[tuple[str, float], QPixmap | None] = {}
 
     def _pixmap(self, path: str) -> QPixmap | None:
-        """加载并缓存用户皮肤图；文件缺失时返回 None，调用方回退到形状。"""
+        """加载并缓存用户皮肤图；支持文件路径和 data URI（工程文件嵌入的 base64）。
+        文件缺失或解码失败时返回 None，调用方回退到形状渲染。
+        """
         if not path:
             return None
+        if path.startswith("data:"):
+            # data URI：格式 "data:<mime>;base64,<data>"
+            key = (path[:64], len(path))   # 用前缀+长度做缓存键，避免对全文做哈希
+            if key in self._image_cache:
+                return self._image_cache[key]
+            try:
+                _header, b64 = path.split(",", 1)
+                import base64
+                raw = base64.b64decode(b64)
+                pm = QPixmap()
+                pm.loadFromData(raw)
+                if pm.isNull():
+                    pm = None
+            except Exception:
+                pm = None
+            self._image_cache[key] = pm
+            return pm
         try:
             ap = os.path.abspath(path)
             mtime = os.path.getmtime(ap)

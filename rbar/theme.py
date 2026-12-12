@@ -2,8 +2,30 @@
 
 from __future__ import annotations
 
+import base64
 import copy
+import os
 from dataclasses import dataclass, field, asdict
+
+
+# ---------------------------------------------------------------- 皮肤图像嵌入
+def _embed_image(path: str) -> str:
+    """把皮肤图片读进来，以 data URI 形式返回（工程文件可移植）。
+
+    若路径本身已经是 data URI（嵌入过了），或文件不存在，原样返回。
+    """
+    if not path or path.startswith("data:"):
+        return path
+    try:
+        with open(os.path.abspath(path), "rb") as f:
+            raw = f.read()
+        ext = os.path.splitext(path)[1].lower()
+        mime = {"png": "image/png", "jpg": "image/jpeg",
+                "jpeg": "image/jpeg", "webp": "image/webp",
+                "gif": "image/gif"}.get(ext.lstrip("."), "image/png")
+        return f"data:{mime};base64," + base64.b64encode(raw).decode()
+    except OSError:
+        return path
 
 SHAPES = ("diamond", "square", "circle", "bar", "triangle", "star", "cross", "hexagon")
 SHAPE_LABELS = {
@@ -36,7 +58,11 @@ class NoteStyle:
     feedback: str = "auto"
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        d = asdict(self)
+        # 保存时把皮肤图片内容嵌入为 data URI，工程文件可跨机器使用
+        if d.get("image"):
+            d["image"] = _embed_image(d["image"])
+        return d
 
     @staticmethod
     def from_dict(d: dict) -> "NoteStyle":
@@ -152,7 +178,11 @@ class JudgeStyle:
     db_ring: bool = False         # 命中扩散圈（参考视频里没有，默认关）
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        d = asdict(self)
+        # 判定点也可能有自定义图像皮肤，同样嵌入
+        if d.get("image"):
+            d["image"] = _embed_image(d["image"])
+        return d
 
     @staticmethod
     def from_dict(d: dict) -> "JudgeStyle":

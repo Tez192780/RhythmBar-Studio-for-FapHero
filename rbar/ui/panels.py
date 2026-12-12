@@ -797,6 +797,7 @@ class ChartPanel(QWidget):
 class StylePanel(QWidget):
     changed = Signal()
     seekRequested = Signal(float)
+    saveAsDefaultRequested = Signal()   # 用户明确要求"存为新工程默认外观"
 
     def __init__(self, doc: Doc, parent=None):
         super().__init__(parent)
@@ -1231,7 +1232,12 @@ class StylePanel(QWidget):
         self.chk_fade.toggled.connect(self._apply)
         self.sl_fadems.valueChanged.connect(self._apply)
         self.cb_fadescope.currentIndexChanged.connect(self._apply)
+        # "存为默认外观"按钮：只在用户主动点击时才把当前外观写入配置文件
+        btn_save_default = QPushButton("存为新工程默认外观")
+        btn_save_default.setToolTip("把当前外观保存为今后新建工程的初始外观（不影响已有工程）")
+        btn_save_default.clicked.connect(self.saveAsDefaultRequested.emit)
         lay.addWidget(_scroll(inner))
+        lay.addWidget(btn_save_default)
         self.refresh()
 
     def refresh(self) -> None:
