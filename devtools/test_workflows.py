@@ -180,14 +180,14 @@ class WorkflowTest(unittest.TestCase):
         w._autosave()
         w.doc.add_notes('add', [Note(200)])
         self.assertTrue(w.save_project())
-        self.assertFalse(Path(w._autosave_path(path)).exists())
+        self.assertFalse(Path(w._store.autosave_path(path)).exists())
         self.assertEqual(len(Project.load(path).chart), 2)
         with patch('rbar.storage.os.replace', side_effect=PermissionError), patch.object(QMessageBox, 'critical'):
             self.assertFalse(w._save_to(str(self.root / 'different.rbarproj')))
         self.assertEqual(w.doc.project.path, path)
         w.doc.add_notes('add', [Note(300)])
         w._autosave()
-        w._autosaves.flush()
+        w._store.writer.flush()
         os.utime(path, (1000, 1000))
         w.set_project(Project())
         w.silent = False

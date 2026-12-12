@@ -5,12 +5,8 @@ from __future__ import annotations
 import copy
 import math
 import os
-import re
 import logging
-import threading
 import time
-
-import numpy as np
 
 from PySide6.QtCore import QObject, QElapsedTimer, QEvent, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
@@ -53,10 +49,11 @@ from ..audio import (
 )
 from ..doc import Doc
 from ..exporter import (check_output_writable, compute_range, estimate_size_mb,
-                        export_still, export_video)
-from ..model import FORMATS, ExportSettings, Note, Project
+                        export_still)
+from ..model import PROJECT_EXT, FORMATS, ExportSettings, Note, Project
 from ..settings import AppSettings
-from ..storage import AutosaveWriter
+from ..services.projects import ProjectStore
+from ..services.export import ExportJob
 from ..tasks import Task
 from ..theme import Theme
 from ..timing import BpmSegment
@@ -70,7 +67,6 @@ from .timeline import TimelineWidget, fmt_time
 
 AUDIO_EXT = (".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".aiff", ".aif")
 VIDEO_EXT = (".mp4", ".mov", ".mkv", ".avi", ".webm", ".flv", ".wmv", ".m4v", ".ts", ".mpg", ".mpeg")
-PROJECT_EXT = ".rbarproj"
 PEAK_BUCKETS = 30000
 # 参考画面/时间轴胶片条的采样率。以前只有 4fps，预览明显发顿；12fps 更顺，
 # 3000 帧上限让 3 分钟视频仍保持 12fps，更长的视频自动降采样。
@@ -100,8 +96,7 @@ class MainWindow(QMainWindow):
         self._virtual = QElapsedTimer()
         self._virtual_active = False
         self._virtual_base = 0.0
-        self._export_cancel = threading.Event()
-        self._export_task: Task | None = None
+        self._export_task: ExportJob | None = None
         self._media_cache: dict[str, tuple] = {}   # 路径 -> (samples, sr)
         self._films: dict[str, object] = {}        # 路径 -> Filmstrip
         self._peaks = None
@@ -123,7 +118,7 @@ class MainWindow(QMainWindow):
         self._last_ui_pos = -1.0
         self._media_busy = False
         self._ctrl_tool_prev: str | None = None
-        self._autosaves = AutosaveWriter()
+        self._store = ProjectStore()
         self._last_autosave = time.time()
         self._fps_t = time.perf_counter()
         self._last_status = 0.0
@@ -1346,7 +1341,7 @@ class MainWindow(QMainWindow):
         # 暂停且位置没变时不要每 16ms 重绘预览、做频谱 FFT（空闲 CPU 大头）
         if playing or pos != self._last_ui_pos:
             self._update_playhead(pos, force=False)
-        error = self._autosaves.take_error()
+        error = self._store.writer.take_error()
         if error:
             self.statusBar().showMessage(f"自动保存失败：{error}", 10000)
         if self.doc.dirty and time.time() - self._last_autosave > 90:
@@ -2072,21 +2067,13 @@ class MainWindow(QMainWindow):
                 self._apply_config_defaults(p)
                 self.set_project(p, audio_path=path)
             else:
-                self._autosaves.flush()
-                proj = Project.load(path)
-                recovered = False
-                if self._canonical_project_path(path) == os.path.abspath(path):
-                    self._cleanup_autosaves(path)
-                auto = self._autosave_path(path)
-                if (self._canonical_project_path(path) == os.path.abspath(path)
-                        and os.path.isfile(auto) and os.path.getmtime(auto) > os.path.getmtime(path)):
-                    if not self.silent and QMessageBox.question(
-                            self, "发现自动保存",
-                            f"这个工程有一份更新的自动保存：\n{os.path.basename(auto)}\n\n恢复它吗？"
-                            "（选「否」就打开原工程）") == QMessageBox.Yes:
-                        proj = Project.load(auto)
-                        proj.path = os.path.abspath(path)
-                        recovered = True
+                def ask_recover(auto):
+                    return not self.silent and QMessageBox.question(
+                        self, "发现自动保存",
+                        f"这个工程有一份更新的自动保存：\n{os.path.basename(auto)}\n\n恢复它吗？"
+                        "（选「否」就打开原工程）") == QMessageBox.Yes
+
+                proj, recovered = self._store.load(path, ask_recover)
                 self.set_project(proj)
                 if recovered:
                     self.doc.touch("恢复自动保存")
@@ -2105,9 +2092,7 @@ class MainWindow(QMainWindow):
     def _save_to(self, path: str) -> bool:
         self.panel_effect.finish_edit()
         try:
-            self._autosaves.flush()
-            self.doc.project.save(path)
-            self._remove_autosaves(self.doc.project.path)
+            self._store.save(self.doc.project, path)
             self.doc.mark_clean()
             self.settings.add_recent(self.doc.project.path)
             self.settings.save()
@@ -2167,86 +2152,11 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             i18n.trf("样式包已保存：{name}", name=os.path.basename(out)), 4000)
 
-    @staticmethod
-    def _canonical_project_path(path: str) -> str:
-        """剥离所有自动保存后缀，返回原始工程路径，防止文件名套娃。"""
-        p = os.path.abspath(path)
-        suffix = ".autosave" + PROJECT_EXT
-        while p.lower().endswith(PROJECT_EXT + suffix):
-            p = p[: -len(suffix)]
-        return p
-
-    @staticmethod
-    def _autosave_path(path: str) -> str:
-        # 先还原到原始路径再加后缀，避免反复追加产生套娃文件名
-        canonical = MainWindow._canonical_project_path(path)
-        return canonical + ".autosave" + PROJECT_EXT
-
-    @classmethod
-    def _cleanup_autosaves(cls, path: str) -> None:
-        """Keep one autosave, promoting the newest legacy nested file first."""
-        path = cls._canonical_project_path(path)
-        base = os.path.basename(path)
-        keep = base + ".autosave" + PROJECT_EXT
-        d = os.path.dirname(path)
-        try:
-            names = os.listdir(d)
-        except OSError:
-            return
-        canonical = os.path.join(d, keep)
-        pattern = re.compile(re.escape(base) + r"(?:\.autosave\.rbarproj)+")
-        candidates: list[str] = []
-        for name in names:
-            if not pattern.fullmatch(name):
-                continue
-            full = os.path.join(d, name)
-            if os.path.isfile(full) and not os.path.islink(full):
-                candidates.append(full)
-        if not candidates:
-            return
-        try:
-            best = max(candidates, key=os.path.getmtime)
-        except OSError:
-            return
-        if os.path.abspath(best) != os.path.abspath(canonical):
-            try:
-                os.replace(best, canonical)
-            except OSError:
-                return
-        for full in candidates:
-            if os.path.abspath(full) == os.path.abspath(canonical):
-                continue
-            try:
-                os.remove(full)
-            except OSError:
-                pass
-
-    def _remove_autosaves(self, path: str) -> None:
-        if self._canonical_project_path(path) != os.path.abspath(path):
-            return  # Never delete the file explicitly chosen by Save As.
-        self._cleanup_autosaves(path)
-        try:
-            auto = self._autosave_path(os.path.abspath(path))
-            if os.path.isfile(auto):
-                os.remove(auto)
-        except OSError:
-            pass
-
     def _autosave(self) -> None:
         if not self.doc.dirty:
             return
-        project = self.doc.project
         try:
-            if project.path:
-                path = self._autosave_path(project.path)
-                if self._canonical_project_path(project.path) != os.path.abspath(project.path):
-                    # A manually opened backup must not overwrite itself on the next timer tick.
-                    path = project.path + ".autosave" + PROJECT_EXT
-            else:
-                folder = os.path.join(os.path.expanduser("~"), ".rbar")
-                os.makedirs(folder, exist_ok=True)
-                path = os.path.join(folder, "autosave" + PROJECT_EXT)
-            self._autosaves.submit(path, project._to_save_dict(path))
+            self._store.autosave(self.doc.project)
         except Exception as exc:
             logging.exception("自动保存失败")
             self.statusBar().showMessage(f"自动保存失败：{exc}", 10000)
@@ -2325,18 +2235,9 @@ class MainWindow(QMainWindow):
         dlg.setWindowModality(Qt.WindowModal)
         dlg.setMinimumDuration(0)
         dlg.setAutoClose(False)
-        self._export_cancel.clear()
-        dlg.canceled.connect(self._export_cancel.set)
-
         started = time.perf_counter()
-
-        def progress(done: int, total: int, eta: float) -> None:
-            task.progress.emit(done, total, eta)
-
-        snapshot = copy.deepcopy(self.doc.project)
-        task = Task(export_video, snapshot, ex.output, ffmpeg=self.settings.ffmpeg,
-                    progress=progress, is_cancelled=self._export_cancel.is_set,
-                    audio_duration_ms=self.engine.duration_ms, parent=self)
+        task = ExportJob(self.doc.project, self.settings.ffmpeg, self.engine.duration_ms, self)
+        dlg.canceled.connect(task.request_stop)
         self._export_task = task
 
         def on_progress(done: int, total: int, eta: float) -> None:
@@ -2367,7 +2268,7 @@ class MainWindow(QMainWindow):
                     i18n.trf("已导出 {frames} 帧，用时 {dur:.1f}s\n{path}{size}\n\n"
                              "导入剪辑软件后，把它放在原视频上层即可（透明通道已带）。",
                              frames=res.frames, dur=dur, path=res.path, size=size))
-            if snapshot.export.open_after and not self.silent:
+            if task.open_after and not self.silent:
                 self._open_folder(os.path.dirname(os.path.abspath(res.path)))
 
         def on_failed(msg: str) -> None:
@@ -2813,7 +2714,6 @@ class MainWindow(QMainWindow):
         self._closed = True
         self._timer.stop()
         self._cancel_project_tasks()
-        self._export_cancel.set()
         self.refvideo.set_clips([])
         for task in self.findChildren(Task):
             task.cancel()
@@ -2821,7 +2721,7 @@ class MainWindow(QMainWindow):
             self._export_task.wait(5)
             self._export_task = None
             QApplication.restoreOverrideCursor()
-        self._autosaves.close()
+        self._store.writer.close()
         try:
             self.engine.shutdown()
         except Exception:
