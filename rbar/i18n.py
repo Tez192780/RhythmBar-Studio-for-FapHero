@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import logging
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
@@ -975,8 +976,8 @@ def _set(obj, getter, setter) -> None:
     if new != cur:
         try:
             setter(new)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.debug("控件翻译失败：%s", exc)
 
 
 def translate_tree(root) -> None:

@@ -22,6 +22,7 @@ FILMSTRIP_MAX_FRAMES = 3000
 
 class MediaSession(QObject):
     restored = Signal()
+    warning = Signal(str)
     missingDecoder = Signal()
     spectraReady = Signal(object)
     mixReady = Signal(object, object)
@@ -37,6 +38,7 @@ class MediaSession(QObject):
         self._spec_cache = {}
         self._generation = 0
         self._queue = []
+        self.restore_failures = []
         self.bpm_requests = {}
         self.restoring = False
         self.mix_task = self.spec_task = None
@@ -46,6 +48,7 @@ class MediaSession(QObject):
         for task in self.findChildren(Task):
             task.cancel()
         self._queue.clear()
+        self.restore_failures.clear()
         self.restoring = False
         self.bpm_requests.clear()
         self._keys.clear()
@@ -133,7 +136,8 @@ class MediaSession(QObject):
             self._restore_next(project, ffmpeg)
 
         def failed(message):
-            logging.warning("媒体恢复失败：%s", message)
+            self.restore_failures.append(path)
+            logging.warning("媒体恢复失败 %s：%s", path, message)
             self._restore_next(project, ffmpeg)
 
         task = Task(self.decode, path, any(c.kind == "video" for c in group), ffmpeg,
@@ -216,6 +220,7 @@ class MediaSession(QObject):
         def on_fail(msg):
             self.spec_task = None
             logging.warning("频谱失败：%s", msg)
+            self.warning.emit(msg.splitlines()[0])
 
         self.spec_task = Task(work, parent=self, cancellable=True)
         self.spec_task.done.connect(on_done)

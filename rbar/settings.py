@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import json
 import os
 import sys
@@ -9,6 +10,7 @@ import sys
 from PySide6.QtCore import QSettings
 
 from .audio import find_ffmpeg
+from .storage import write_json
 
 ORG = "rbar"
 APP = "RhythmBarStudio"
@@ -107,6 +109,7 @@ class AppSettings:
         # 自定义快捷键：{命令 id: 按键字符串}，只存与默认值不同的项。
         self.shortcuts: dict[str, str] = {}
 
+        self._error = None
         self.config_path = os.path.join(_config_dir(), CONFIG_NAME)
         if not isolated:
             self._migrate_legacy_config()
@@ -132,17 +135,20 @@ class AppSettings:
         try:
             import shutil
             shutil.copy2(legacy, self.config_path)
-        except OSError:
-            pass
+        except OSError as exc:
+            logging.warning("旧设置迁移失败：%s", exc)
 
     # ------------------------------------------------------------ 配置文件
     def _load_file(self) -> None:
         try:
             with open(self.config_path, "r", encoding="utf-8") as f:
                 d = json.load(f)
-        except (OSError, ValueError, TypeError):
+            if not isinstance(d, dict):
+                raise ValueError("设置文件应为 JSON 对象")
+        except FileNotFoundError:
             return
-        if not isinstance(d, dict):
+        except (OSError, ValueError, TypeError) as exc:
+            self._report_error(exc)
             return
         if "ffmpeg" in d:
             self.ffmpeg = str(d.get("ffmpeg") or "")
@@ -172,8 +178,8 @@ class AppSettings:
         if "update_fail_count" in d:
             try:
                 self.update_fail_count = max(0, int(d.get("update_fail_count") or 0))
-            except (TypeError, ValueError):
-                pass
+            except (TypeError, ValueError) as exc:
+                logging.warning("无效的检查更新失败次数：%s", exc)
         if "update_skip_version" in d:
             self.update_skip_version = str(d.get("update_skip_version") or "")
         if "update_snooze_until" in d:
@@ -195,7 +201,7 @@ class AppSettings:
             self.shortcuts = {str(k): str(v) for k, v in d["shortcuts"].items()
                               if isinstance(v, str)}
 
-    def _save_file(self) -> None:
+    def _save_file(self) -> bool:
         data = {
             "_comment": "节奏条工作室设置（含外观与导出默认值）；可以直接编辑，重启后生效。",
             "ffmpeg": self.ffmpeg,
@@ -222,19 +228,22 @@ class AppSettings:
             data["export"] = self.export
         if self.shortcuts:
             data["shortcuts"] = dict(self.shortcuts)
-        tmp = self.config_path + ".tmp"
         try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, self.config_path)
-        except OSError:
-            try:
-                if os.path.isfile(tmp):
-                    os.remove(tmp)
-            except OSError:
-                pass
+            write_json(self.config_path, data)
+        except (OSError, ValueError, TypeError) as exc:
+            self._report_error(exc)
+            return False
+        return True
 
-    def save(self) -> None:
+    def _report_error(self, exc) -> None:
+        self._error = f"{self.config_path}: {exc}"
+        logging.warning("设置读写失败：%s", self._error)
+
+    def take_error(self) -> str | None:
+        error, self._error = self._error, None
+        return error
+
+    def save(self) -> bool:
         s = self._s
         s.setValue("ffmpeg", self.ffmpeg)
         s.setValue("latency_ms", self.latency_ms)
@@ -256,7 +265,7 @@ class AppSettings:
         s.setValue("geometry", self.geometry)
         s.setValue("shortcuts", json.dumps(self.shortcuts, ensure_ascii=False))
         s.sync()
-        self._save_file()
+        return self._save_file()
 
     def add_recent(self, path: str) -> None:
         path = os.path.abspath(path)

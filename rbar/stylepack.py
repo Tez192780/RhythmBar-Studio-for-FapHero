@@ -10,6 +10,7 @@ import json
 import os
 
 from .model import RenderSettings
+from .storage import write_json
 from .theme import Theme
 
 STYLE_EXT = ".rbarstyle"
@@ -32,10 +33,7 @@ def save_pack(theme: Theme, render: RenderSettings, path: str, name: str = "") -
     if not path.lower().endswith(STYLE_EXT):
         path += STYLE_EXT
     data = build_pack(theme, render, name or os.path.splitext(os.path.basename(path))[0])
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
+    write_json(path, data)
     return path
 
 

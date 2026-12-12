@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import copy
 import os
 from PySide6.QtCore import Signal
@@ -693,6 +694,7 @@ class StylePanel(QWidget):
         try:
             saved = segments_io.save(self.doc.project.theme, path)
         except Exception as e:  # noqa: BLE001
+            logging.error("分段导出失败 %s：%s", path, e)
             QMessageBox.warning(self, tr("导出失败"), str(e))
             return
         self.statusTip()
@@ -712,6 +714,7 @@ class StylePanel(QWidget):
             self.doc.edit("读取判定区分段", apply, include_theme=True)
             n = int(holder.get("n", 0))
         except Exception as e:  # noqa: BLE001
+            logging.error("分段读取失败 %s：%s", path, e)
             QMessageBox.warning(self, tr("读取失败"), str(e))
             return
         self.refresh()
@@ -746,8 +749,8 @@ class StylePanel(QWidget):
                         if fw.isAncestorOf(w):
                             hit = True
                             break
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logging.debug("判定区控件已销毁：%s", exc)
             if hit:
                 lw = label.widget() if label is not None else None
                 self._diamond_rows.append((lw, fw))

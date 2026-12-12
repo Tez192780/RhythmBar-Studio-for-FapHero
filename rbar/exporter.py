@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 import uuid
@@ -321,8 +322,8 @@ def _encode(project, out_path, ff, w, h, fps, t0, total, progress, is_cancelled)
                 if line:
                     errors.append(line.decode("utf-8", "ignore").rstrip())
                     del errors[:-12]
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.debug("读取编码器错误信息失败：%s", exc)
 
     ss = max(1, int(ex.supersample))
     img = QImage(w * ss, h * ss, QImage.Format_ARGB32_Premultiplied)
@@ -396,8 +397,8 @@ def _encode(project, out_path, ff, w, h, fps, t0, total, progress, is_cancelled)
         proc.wait()
         try:
             proc.stdin.close()
-        except OSError:
-            pass
+        except OSError as exc:
+            logging.debug("编码器管道已关闭：%s", exc)
         th.join(timeout=1.0)
         proc.stderr.close()
 

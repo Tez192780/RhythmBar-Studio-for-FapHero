@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 
@@ -87,8 +88,8 @@ def tune_gc() -> None:
     gc.collect()
     try:
         gc.freeze()                    # 启动期对象移出扫描范围
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.debug("启动期对象冻结不可用：%s", exc)
     gc.set_threshold(50000, 60, 60)
 
 
@@ -113,8 +114,8 @@ def main(argv: list[str] | None = None) -> int:
     if geo:
         try:
             win.restoreGeometry(geo)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("无法恢复窗口位置：%s", exc)
     win.show()
 
     # 命令行给的文件直接打开

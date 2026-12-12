@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 
@@ -50,6 +51,7 @@ def _setup_crash_log() -> None:
 
 
 _setup_crash_log()
+logging.basicConfig(format="%(asctime)s %(levelname)s %(module)s:%(lineno)d %(message)s")
 
 from rbar.app import main  # noqa: E402
 

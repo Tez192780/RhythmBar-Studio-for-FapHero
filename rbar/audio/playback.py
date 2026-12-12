@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 import numpy as np
 from PySide6.QtCore import QObject, QThread, Signal
@@ -57,6 +58,7 @@ class AudioEngine(QObject):
         self._worker.tick.connect(self._on_worker_tick)
         self._worker.stateChanged.connect(self._on_worker_state)
         self._worker.finished.connect(self._on_worker_finished)
+        self._worker.failed.connect(self._on_worker_failed)
 
     @property
     def underruns(self) -> int:
@@ -273,6 +275,10 @@ class AudioEngine(QObject):
             self._playing = False
             self.stateChanged.emit(False)
 
+    def _on_worker_failed(self, message: str, play_id: int) -> None:
+        if play_id == self._play_id:
+            self.error.emit(message)
+
     def _on_worker_finished(self, play_id: int) -> None:
         if play_id != self._play_id:
             return
@@ -295,12 +301,12 @@ class AudioEngine(QObject):
             return
         try:
             self._cmdStop.emit()
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("停止播放线程失败：%s", exc)
         try:
             th.quit()
             if not th.wait(2000):
                 th.terminate()
                 th.wait(500)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("回收播放线程失败：%s", exc)

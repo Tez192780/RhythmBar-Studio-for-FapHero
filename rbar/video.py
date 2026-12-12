@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import logging
+from collections import deque
 import json
 import os
 import subprocess
@@ -40,7 +42,7 @@ def probe_video(path: str, ffprobe: str = "") -> VideoInfo:
             [fp, "-v", "error", "-select_streams", "v:0", "-show_entries",
              "stream=width,height,r_frame_rate,duration", "-show_entries", "format=duration",
              "-of", "json", path],
-            capture_output=True, timeout=20, creationflags=CREATE_NO_WINDOW,
+            capture_output=True, check=True, timeout=20, creationflags=CREATE_NO_WINDOW,
         ).stdout.decode("utf-8", "ignore")
         d = json.loads(out or "{}")
         st = (d.get("streams") or [{}])[0]
@@ -52,8 +54,8 @@ def probe_video(path: str, ffprobe: str = "") -> VideoInfo:
             info.fps = float(a) / float(b) if float(b) else 0.0
         dur = st.get("duration") or (d.get("format") or {}).get("duration") or 0
         info.duration_ms = float(dur or 0) * 1000.0
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.warning("视频探测失败 %s：%s", path, exc)
     return info
 
 
@@ -67,7 +69,7 @@ def probe_audio_stream(path: str, ffprobe: str = "") -> dict:
         out = subprocess.run(
             [fp, "-v", "error", "-select_streams", "a:0", "-show_entries",
              "stream=codec_name,channels,sample_rate", "-of", "json", path],
-            capture_output=True, timeout=20, creationflags=CREATE_NO_WINDOW,
+            capture_output=True, check=True, timeout=20, creationflags=CREATE_NO_WINDOW,
         ).stdout.decode("utf-8", "ignore")
         d = json.loads(out or "{}")
         st = (d.get("streams") or [{}])[0] if d.get("streams") else {}
@@ -76,8 +78,8 @@ def probe_audio_stream(path: str, ffprobe: str = "") -> dict:
             out_info["channels"] = int(st.get("channels") or 0)
             out_info["sample_rate"] = int(float(st.get("sample_rate") or 0))
             out_info["codec"] = str(st.get("codec_name") or "")
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.warning("音轨探测失败 %s：%s", path, exc)
     return out_info
 
 
@@ -175,13 +177,15 @@ def extract_filmstrip(
     frame_bytes = tw * th * 4
     n = 0
 
+    errors = deque(maxlen=6)
+
     def _drain(pipe) -> None:
         """必须读 stderr：坏文件时 ffmpeg 的错误输出可能写满管道并把自己卡死。"""
         try:
-            for _line in iter(pipe.readline, b""):
-                pass
-        except Exception:
-            pass
+            for line in iter(pipe.readline, b""):
+                errors.append(line.decode("utf-8", "replace").strip())
+        except Exception as exc:
+            logging.debug("抽帧管道已关闭：%s", exc)
 
     drain = threading.Thread(target=_drain, args=(proc.stderr,), daemon=True)
     drain.start()
@@ -211,7 +215,7 @@ def extract_filmstrip(
     if watch.timed_out:
         raise TimeoutError("视频抽帧超时")
     if not n or code:
-        raise RuntimeError("这个视频抽不出画面（格式不支持？）")
+        raise RuntimeError(f"视频抽帧失败：{path}\n" + "\n".join(errors))
     frames = frames[:n]
     times = (np.arange(frames.shape[0], dtype=np.float32)) * step_s * 1000.0
     return Filmstrip(path, times, frames, info.width, info.height, step_s * 1000.0)

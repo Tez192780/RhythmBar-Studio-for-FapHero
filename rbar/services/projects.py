@@ -1,6 +1,7 @@
 """工程读写与备份策略。所有保存操作共用一个队列屏障。"""
 from __future__ import annotations
 
+import logging
 import os
 import re
 from typing import Callable
@@ -77,7 +78,8 @@ class ProjectStore:
         d = os.path.dirname(path)
         try:
             names = os.listdir(d)
-        except OSError:
+        except OSError as exc:
+            logging.warning("无法枚举备份目录 %s：%s", path, exc)
             return
         canonical = os.path.join(d, keep)
         pattern = re.compile(re.escape(base) + r"(?:\.autosave\.rbarproj)+")
@@ -92,20 +94,22 @@ class ProjectStore:
             return
         try:
             best = max(candidates, key=os.path.getmtime)
-        except OSError:
+        except OSError as exc:
+            logging.warning("无法读取备份时间 %s：%s", path, exc)
             return
         if os.path.abspath(best) != os.path.abspath(canonical):
             try:
                 os.replace(best, canonical)
-            except OSError:
+            except OSError as exc:
+                logging.warning("无法整理旧自动保存 %s：%s", path, exc)
                 return
         for full in candidates:
             if os.path.abspath(full) == os.path.abspath(canonical):
                 continue
             try:
                 os.remove(full)
-            except OSError:
-                pass
+            except OSError as exc:
+                logging.warning("清理旧备份失败 %s：%s", path, exc)
 
     def _remove_autosaves(self, path: str) -> None:
         if self.canonical_path(path) != os.path.abspath(path):
@@ -115,5 +119,5 @@ class ProjectStore:
             auto = self.autosave_path(os.path.abspath(path))
             if os.path.isfile(auto):
                 os.remove(auto)
-        except OSError:
-            pass
+        except OSError as exc:
+            logging.warning("清理自动保存失败 %s：%s", path, exc)
