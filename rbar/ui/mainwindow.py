@@ -776,7 +776,7 @@ class MainWindow(QMainWindow):
 
     def play(self) -> None:
         if self.media.mix_task is not None or self.media.restoring:
-            self.statusBar().showMessage("正在准备媒体，请稍后播放", 2000)
+            self.statusBar().showMessage(i18n.tr("正在准备媒体，请稍后播放"), 2000)
             return
         pos = self.engine.seek_position_ms
         st = self.doc.state
@@ -824,7 +824,9 @@ class MainWindow(QMainWindow):
         self.settings.save()
         for c, a in self.lang_actions.items():
             a.setChecked(c == code)
-        i18n.translate_tree(self)          # 控件原文都记在 _zh 属性里，直接重译
+        i18n.translate_tree(self)
+        self.panel_effect.refresh()
+        self.timeline.invalidate()
         self._on_play_state(self.engine.playing or self._virtual_active)
         self.refresh_all()
         self.timeline.update()
@@ -978,7 +980,7 @@ class MainWindow(QMainWindow):
             return
         ff = self.settings.ffmpeg
         if not ff or not os.path.isfile(ff):
-            self._warn("缺少 ffmpeg", i18n.tr(f"没找到 {FFMPEG_NAME}，请在「设置」标签里指定路径。"))
+            self._warn("缺少 ffmpeg", i18n.trf("没找到 {name}，请在「设置」标签里指定路径。", name=FFMPEG_NAME))
             return
         is_video = path.lower().endswith(VIDEO_EXT) and not force_audio
         if mode is None:
@@ -987,7 +989,7 @@ class MainWindow(QMainWindow):
             return
         self.pause()
         position = self.position_ms
-        self.statusBar().showMessage(f"正在导入：{os.path.basename(path)} …")
+        self.statusBar().showMessage(i18n.trf("正在导入：{name} …", name=os.path.basename(path)))
         self.setCursor(Qt.BusyCursor)
         self._media_busy = True
         self.media.import_file(path, is_video, ff,
@@ -1035,9 +1037,10 @@ class MainWindow(QMainWindow):
         kind_txt = ("视频+分离音频" if is_video and samples is not None
                     else ("视频（无声）" if is_video else "音频"))
         self.statusBar().showMessage(
-            f"已{mode_txt}：{os.path.basename(path)}（{group_dur / 1000:.1f}s，{kind_txt}）"
-            f"　时间轴共 {len(self.doc.project.clips)} 段 / {self._video_len() / 1000:.1f}s"
-            + (f"　保留了 {unbound} 个未绑定音符" if unbound else ""), 9000)
+            i18n.trf("已{mode}：{name}（{duration:.1f}s，{kind}）　时间轴共 {n} 段 / {total:.1f}s",
+                     mode=i18n.tr(mode_txt), name=os.path.basename(path), duration=group_dur / 1000,
+                     kind=i18n.tr(kind_txt), n=len(self.doc.project.clips), total=self._video_len() / 1000)
+            + (i18n.trf("　保留了 {n} 个未绑定音符", n=unbound) if unbound else ""), 9000)
         if not getattr(self, "_zoomed_once", False):
             self.timeline.zoom_to_fit()
             self._zoomed_once = True
@@ -1634,7 +1637,7 @@ class MainWindow(QMainWindow):
         before = self.doc.snapshot(include_theme=True, include_render=True)
         self.doc.project.theme = theme
         self.doc.project.render = render
-        self.doc.commit_external(i18n.tr("导入样式包"), before)
+        self.doc.commit_external("导入样式包", before)
         self.statusBar().showMessage(
             i18n.trf("已应用样式包：{name}", name=name), 4000)
 
@@ -1697,7 +1700,7 @@ class MainWindow(QMainWindow):
             return
         ff = self.settings.ffmpeg
         if not ff or not os.path.isfile(ff):
-            self._warn("缺少 ffmpeg", i18n.tr(f"没找到 {FFMPEG_NAME}，请在「设置」标签里指定路径。"))
+            self._warn("缺少 ffmpeg", i18n.trf("没找到 {name}，请在「设置」标签里指定路径。", name=FFMPEG_NAME))
             self.tabs.setCurrentWidget(self.panel_settings)
             return
         t0, t1 = compute_range(self.doc.project, self.engine.duration_ms)
@@ -2010,7 +2013,7 @@ class MainWindow(QMainWindow):
             "  文件菜单里可以导出/导入样式包：只有外观与条带参数，套到任何工程上，\n"
             "  皮肤图也一起打包，方便分享。\n\n"
             "【快捷键】\n" + "\n".join(
-                f"  {self._sc[cid]}  {label}" for cid, label, _ in shortcuts.ALL_COMMANDS
+                f"  {self._sc[cid]}  {i18n.tr(label)}" for cid, label, _ in shortcuts.ALL_COMMANDS
                 if self._sc.get(cid)) + "\n  数字 1~9 切换音符类型")
 
     def open_log_file(self) -> None:

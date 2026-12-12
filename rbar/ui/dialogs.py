@@ -716,7 +716,7 @@ class ShortcutDialog(QDialog):
     def _fill(self) -> None:
         dups = sc.conflicts(self._mapping)
         for r, cid in enumerate(self._rows):
-            label = sc.LABELS.get(cid, cid)
+            label = tr(sc.LABELS.get(cid, cid))
             spec = self._mapping.get(cid, "")
             key_item = QTableWidgetItem(spec or tr("（未绑定）"))
             conflict = bool(spec) and spec in dups
@@ -736,7 +736,7 @@ class ShortcutDialog(QDialog):
             self.tbl.setItem(r, 2, QTableWidgetItem(note))
         if dups:
             pairs = "；".join(
-                f"{k} → " + ", ".join(sc.LABELS.get(c, c) for c in v)
+                f"{k} → " + ", ".join(tr(sc.LABELS.get(c, c)) for c in v)
                 for k, v in dups.items())
             self.lbl_status.setText(trf("撞键：{pairs}", pairs=pairs))
         else:
