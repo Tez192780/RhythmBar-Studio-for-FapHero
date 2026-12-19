@@ -19,9 +19,9 @@ class UpdateTest(unittest.TestCase):
             settings.update_etag = 'abc'
             self.assertTrue(settings.save())
             stored = AppSettings()
-            with patch.object(updater, '_get', return_value=(b'', {}, True)) as get, \
-                    patch.object(updater, 'fetch_release_detail', side_effect=TimeoutError):
-                result = updater.fetch_latest(current='1.3.0', etag=stored.update_etag, cached_tag=stored.update_tag)
+            with patch.object(updater, '_get', return_value=(b'', {}, True)) as get:
+                result = updater.fetch_latest(etag=stored.update_etag, cached_tag=stored.update_tag)
+                get.assert_called_once()
                 self.assertEqual(get.call_args.args[-1], 'abc')
                 self.assertTrue(updater.is_newer(result['tag'], '1.3.0'))
                 self.assertFalse(updater.is_newer(result['tag'], '1.4.1'))
@@ -36,15 +36,19 @@ class UpdateTest(unittest.TestCase):
                 patch.object(updater, 'fetch_via_api_latest', return_value={'tag': 'v2.0'}):
             self.assertEqual(updater.fetch_latest()['tag'], 'v2.0')
 
-    def test_platform_and_architecture(self):
-        files = [{'name': f'BeatBar-Studio-v1.4-{s}'} for s in (
-            'win64.zip', 'macOS-universal.zip', 'macOS-x86_64.zip', 'macOS-arm64.zip', 'macOS-arm64.zip.sha256')]
-        for system, cpu, expected in [('Darwin', 'arm64', 3), ('Darwin', 'x86_64', 2), ('Windows', 'AMD64', 0)]:
-            with patch('platform.system', return_value=system), patch('platform.machine', return_value=cpu):
-                self.assertIs(updater.pick_asset(files), files[expected])
-        with patch('platform.system', return_value='Darwin'), patch('platform.machine', return_value='arm64'):
-            self.assertIsNone(updater.pick_asset([files[0], files[2], files[4]]))
-            self.assertIs(updater.pick_asset(files[:3]), files[1])
+    def test_release_page_for_all_assets(self):
+        from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
+        from rbar.ui.mainwindow import MainWindow
+
+        app = QApplication.instance() or QApplication([])
+        window = QWidget()
+        window.silent = False
+        release = {'tag': 'v2.0', 'assets': [{'name': 'win64.zip', 'url': 'direct-download'}]}
+        with patch.object(QMessageBox, 'exec', lambda box: box.defaultButton().click()), \
+                patch('webbrowser.open') as browse:
+            MainWindow._show_update_dialog(window, release)
+            browse.assert_called_once_with(updater.PAGE)
+        app.processEvents()
 
 
 if __name__ == '__main__':

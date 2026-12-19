@@ -29,12 +29,12 @@
 
 ## 快速上手
 
-1. **启动**　从 [Releases](https://github.com/Tez192780/BeatBar-Studio/releases/latest) 下载文件名以 `win64.zip` 结尾的压缩包，完整解压后运行 `BeatBar-Studio.exe`。
+1. **启动**　从 [Releases](https://github.com/Tez192780/BeatBar-Studio/releases/latest) 选择 [Windows x64 发行包](#windows-x64-发行包)。安装版按向导安装，便携版完整解压后运行 `BeatBar-Studio.exe`。
 2. **打点**　拖入音频或视频，按 `空格` 播放，跟着鼓点按 `F`。节奏规整的段落也可以先检测 BPM，再框选区间批量铺点。
 3. **调外观**　在「外观」里选菱形或哑铃判定点。双击特效轨添加特效，拖动色条右端调整时长，在下方实时预览。
 4. **导出**　按 `Ctrl+E`，选择 **MOV · QuickTime 动画**。把导出的文件放到剪辑时间线中原视频的上方轨道。
 
-> **版本提示**　带有 `ffmpeg` 文件夹的 Windows 包已内置 FFmpeg 和 FFprobe。使用 **v1.4.0** 时，请启动 `节奏条工作室.exe`，并按[安装说明](#环境要求与安装)准备这两个工具。
+> **旧版提示**　若下载的是 v1.4.0 发布页上的 `RhythmBar-Studio-v1.4.0-win64.zip`，请启动 `节奏条工作室.exe`，并按[安装说明](#源码版与旧版安装)准备 FFmpeg 和 FFprobe。
 
 ## 核心功能
 
@@ -227,11 +227,22 @@
 
 ## 环境要求与安装
 
-### Windows 便携版
+### Windows x64 发行包
 
-完整解压后，保留主程序、`_internal` 和 `ffmpeg` 三者的相对位置。可把整个目录移到其他磁盘。内置工具位于 `ffmpeg/bin/`，播放、轨道探测和导出均可离线使用。
+在 [GitHub Releases](https://github.com/Tez192780/BeatBar-Studio/releases) 中按文件名结尾选择。第一次使用建议选 **Setup-Full**。
 
-若要使用自己的 FFmpeg，在「设置」中选择 `ffmpeg.exe`。清空路径并确认即可恢复自动查找。
+| 文件名结尾 | 使用方式 | FFmpeg 和 FFprobe |
+| --- | --- | --- |
+| `Setup-Full.exe` | 安装向导 | 随包提供 |
+| `Setup-Lite.exe` | 安装向导 | 使用本机工具 |
+| `Portable-Full.zip` | 完整解压后运行 | 随包提供 |
+| `Portable-Lite.zip` | 完整解压后运行 | 使用本机工具 |
+
+安装版默认面向当前用户，也可选择为所有用户安装。安装时可选择桌面快捷方式、工程和样式包关联。在同一安装范围和目录内可以覆盖升级，从 Full 切换到 Lite 会移除随包工具。切换便携版时请解压到新目录。
+
+四种版本共用当前用户的 [AppData 配置](#配置文件位置)。卸载时默认保留配置，选择删除也会重置便携版的偏好。工程、素材和样式包请自行管理。
+
+Full 的工具位于 `ffmpeg/bin/`。若要使用自己的工具，在「设置」中选择 `ffmpeg.exe`，清空路径并确认即可恢复自动查找。Lite 用户可按下方步骤配置外部工具。
 
 ### 源码版与旧版安装
 
@@ -273,7 +284,7 @@ python3 -m venv .venv
 
 ### 打包
 
-**Windows x64**　双击 `build_exe.bat`。首次构建时脚本会下载并校验 FFmpeg Essentials，随后复用本地缓存。分发时压缩整个 `dist\BeatBar-Studio\` 目录。内置工具的许可证、源码地址和构建信息见 `ffmpeg/LICENSE` 和 `ffmpeg/README.txt`。
+**Windows x64**　双击 `build_release.bat` 生成两个安装程序、两个便携包和 SHA-256 校验文件，输出在 `dist/release/`。只需完整应用目录时可运行 `build_exe.bat`。详见[构建说明](devtools/README.md#构建与产物验证)。
 
 **macOS**：
 ```bash
@@ -295,8 +306,8 @@ chmod +x build_app.sh && ./build_app.sh
 菜单栏 **检查更新**（`Ctrl+U`）；启动时也会自动检查一次。
 
 - 成功检查后 6 小时内不重复；失败按 15min / 30min / 1h… 退避重试
-- 有新版本弹窗显示版本号和更新说明，支持「下载更新」「跳过此版本」「稍后提醒」
-- 订阅源未改变时仍会比较已缓存的发布版本与本机版本。找不到兼容当前平台和架构的附件时，打开发布页供手动选择。
+- 有新版本弹窗显示版本号和更新说明，支持「打开发布页」「跳过此版本」「稍后提醒」。
+- 订阅源未改变时仍会比较已缓存的发布版本与本机版本。四种版本都通过 GitHub Releases 手动选择下载包。
 - 想关掉自动检查：**设置** 标签 → 取消勾选「启动时检查更新」
 
 ---

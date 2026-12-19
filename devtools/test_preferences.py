@@ -169,6 +169,9 @@ class PreferencesTest(unittest.TestCase):
         self.assertFalse(target.render.stat_segments)
         w.doc.undo()
         self.assertEqual(target.to_dict(), before)
+        w.open_path(str(self.pack))
+        self.assertEqual(target.theme.styles['cyan'].name, 'test note')
+        self.assertEqual(target.chart.to_dict(), before['chart'])
 
     def test_decline_failure_and_autosave(self):
         w = self.window()

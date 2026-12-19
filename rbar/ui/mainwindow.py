@@ -47,7 +47,7 @@ from ..services.export import ExportJob
 from ..services.media import MediaSession
 from ..services.projects import ProjectStore
 from ..tasks import Task
-from ..updater import PAGE as RELEASES_PAGE, pick_asset
+from ..updater import PAGE as RELEASES_PAGE
 from .dialogs import BpmSegmentDialog, FillRangeDialog, TapTempoDialog
 from .panels import (ChartPanel, EffectPanel, ExportPanel, HistoryPanel,
                      NoteTypePanel, SettingsPanel, StatsPanel, StylePanel)
@@ -1490,6 +1490,9 @@ class MainWindow(QMainWindow):
             self.open_path(path)
 
     def open_path(self, path: str) -> None:
+        if path.lower().endswith(stylepack.STYLE_EXT):
+            self._apply_style_pack(path)
+            return
         if not self._confirm_discard():
             return
         try:
@@ -1566,8 +1569,10 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(
             self, i18n.tr("导入样式包"), self.settings.last_dir,
             f"节奏条样式包 (*{stylepack.STYLE_EXT});;所有文件 (*)")
-        if not path:
-            return
+        if path:
+            self._apply_style_pack(path)
+
+    def _apply_style_pack(self, path: str) -> None:
         try:
             theme, render, name = stylepack.load_pack(path, target=self.doc.project)
         except Exception as e:  # noqa: BLE001
@@ -1791,7 +1796,6 @@ class MainWindow(QMainWindow):
         from ..updater import fetch_latest, is_newer
 
         task = Task(fetch_latest, parent=self,
-                    current=__version__,
                     etag=self.settings.update_etag, cached_tag=self.settings.update_tag)
         self._update_task = task
         if not auto:
@@ -1862,12 +1866,6 @@ class MainWindow(QMainWindow):
         body = (res.get("body") or "").strip()
         if len(body) > 1000:
             body = body[:1000] + "…"
-        assets = res.get("assets") or []
-        asset = pick_asset([a for a in assets if a.get("url")])
-        download_url = (asset or {}).get("url") or ""
-        names = "、".join(a["name"] for a in assets[:5] if a.get("name"))
-        if names:
-            body += "\n\n" + i18n.trf("发布附件：{names}", names=names)
         if self.silent:
             print(f"[发现新版本] {tag}\n{body}", flush=True)
             return
@@ -1876,26 +1874,17 @@ class MainWindow(QMainWindow):
         box.setIcon(QMessageBox.Information)
         box.setText(i18n.trf("有新版本可用：{tag}（当前 v{ver}）",
                              tag=tag, ver=__version__))
-        box.setInformativeText(body or i18n.tr("点「下载更新」到 GitHub 下载。"))
-        b_download = box.addButton(
-            i18n.tr("下载更新") if download_url else i18n.tr("打开下载页"),
-            QMessageBox.AcceptRole)
+        box.setInformativeText(body or i18n.tr("请在 GitHub 发布页选择适合你的版本。"))
+        b_page = box.addButton(i18n.tr("打开发布页"), QMessageBox.AcceptRole)
         b_skip = box.addButton(i18n.tr("跳过此版本"), QMessageBox.ActionRole)
-        b_page = None
-        if download_url:
-            b_page = box.addButton(i18n.tr("打开发布页"), QMessageBox.ActionRole)
         b_later = box.addButton(i18n.tr("稍后提醒"), QMessageBox.RejectRole)
-        box.setDefaultButton(b_download)
+        box.setDefaultButton(b_page)
         box.exec()
         clicked = box.clickedButton()
-        if clicked is b_download:
+        if clicked is b_page:
             import webbrowser
 
-            webbrowser.open(download_url or res.get("url") or RELEASES_PAGE)
-        elif b_page is not None and clicked is b_page:
-            import webbrowser
-
-            webbrowser.open(res.get("url") or RELEASES_PAGE)
+            webbrowser.open(RELEASES_PAGE)
         elif clicked is b_skip:
             self.settings.update_skip_version = tag
             self.settings.update_snooze_until = 0.0

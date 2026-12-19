@@ -509,19 +509,16 @@ _TABLE: dict[str, tuple[str, str]] = {
     "检查更新": ("アップデートの確認", "Check for Updates"),
     "检查更新失败": ("アップデート確認に失敗", "Update check failed"),
     "发现新版本": ("新しいバージョンがあります", "New version available"),
-    "打开下载页": ("ダウンロードページを開く", "Open download page"),
     "以后再说": ("後で", "Later"),
-    "下载更新": ("アップデートをダウンロード", "Download update"),
     "打开发布页": ("リリースページを開く", "Open release page"),
     "跳过此版本": ("このバージョンをスキップ", "Skip this version"),
     "稍后提醒": ("後で通知", "Remind me later"),
     "有新版本可用：{tag}（当前 v{ver}）": (
         "新しいバージョンがあります：{tag}（現在 v{ver}）",
         "New version available: {tag} (current v{ver})"),
-    "点「下载更新」到 GitHub 下载。": (
-        "「アップデートをダウンロード」から GitHub で取得できます。",
-        "Click “Download update” to get it from GitHub."),
-    "发布附件：{names}": ("リリース添付：{names}", "Release assets: {names}"),
+    "请在 GitHub 发布页选择适合你的版本。": (
+        "GitHub のリリースページで使いたいバージョンを選択してください。",
+        "Choose your preferred package on the GitHub Releases page."),
     "已是最新版（v{ver}）。": ("最新版です（v{ver}）。", "You're up to date (v{ver})."),
     "未选中媒体片段": ("メディアクリップが未選択", "No media clip selected"),
     "已选中片段：{name}": ("選択中のクリップ：{name}", "Selected clip: {name}"),
