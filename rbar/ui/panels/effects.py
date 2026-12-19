@@ -32,6 +32,9 @@ class EffectPanel(QWidget):
         self._pend_label = "编辑特效"
         self._spec_sig: tuple = ()
         self._duration_fields: list[QDoubleSpinBox] = []
+        self._reveal_timer = QTimer(self)
+        self._reveal_timer.setSingleShot(True)
+        self._reveal_timer.timeout.connect(self._reveal_spec)
 
         inner = QWidget()
         root = QVBoxLayout(inner)
@@ -150,7 +153,7 @@ class EffectPanel(QWidget):
         self._refresh_title()
         self._highlight_spec()
         if self.doc.state.selected_spec >= 0:
-            QTimer.singleShot(0, self, self._reveal_spec)
+            self._reveal_timer.start(0)
 
     def sync(self) -> None:
         """轻量同步：只在特效列表结构变了时才重建控件。"""

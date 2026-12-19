@@ -191,7 +191,7 @@ class ColorDialog(QDialog):
         self.group = QButtonGroup(self)
         for kind, title in [('solid', tr('纯色')), ('linear', tr('线性渐变')),
                             ('radial', tr('径向渐变')), ('rgb', tr('动态 RGB'))]:
-            button = _button(title, lambda checked, mode=kind: self._switch(mode))
+            button = _button(title, lambda checked=False, mode=kind: self._switch(mode))
             button.setCheckable(True)
             button.setMinimumHeight(33)
             self.group.addButton(button)
@@ -329,7 +329,7 @@ class ColorDialog(QDialog):
             button = Swatch(value)
             button.setToolTip(_label(value))
             button.setAccessibleName(_label(value))
-            button.clicked.connect(lambda checked, code=value: apply(code))
+            button.clicked.connect(lambda checked=False, code=value: apply(code))
             row.addWidget(button)
         row.addStretch()
         return row
@@ -473,7 +473,7 @@ class ColorDialog(QDialog):
 
     def _insert(self, pos):
         stops = list(self.paint.stops)
-        if len(stops) >= MAX_STOPS or not 0 < pos < 1000 or any(p == pos for p, _ in stops):
+        if not 2 <= len(stops) < MAX_STOPS or not 0 < pos < 1000 or any(p == pos for p, _ in stops):
             return
         sample = replace(self.paint, seconds=0).sample(pos / 1000, 0)
         index = next(i for i, (p, _) in enumerate(stops) if p > pos)
