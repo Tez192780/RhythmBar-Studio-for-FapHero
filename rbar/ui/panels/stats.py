@@ -69,7 +69,7 @@ class StatsPanel(QWidget):
         self.cb_beatdisplay = QComboBox()
         self.cb_beatdisplay.addItem("仅显示总 Beats 数", "total")
         self.cb_beatdisplay.addItem("仅显示当前段落的 Beats 数", "segment")
-        self.cb_beatdisplay.addItem("当前段 // 总（两者都显示）", "both")
+        self.cb_beatdisplay.addItem("当前段 // 总", "both")
         self.cb_beatdisplay.setToolTip("只影响 Beats 数值；没分段时三种都一样")
         self.cb_beatdisplay.currentIndexChanged.connect(self._apply)
         self.sl_beatsize = FloatSlider(0.04, 0.60, 0.14, 0.01, 2)

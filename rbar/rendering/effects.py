@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import math
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPolygonF, QRadialGradient
-from .primitives import qc
+from PySide6.QtGui import (
+    QBrush, QColor, QGradient, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF, QRadialGradient,
+)
+from .primitives import WHITE, mix, qc
 
 
 class EffectLayer:
@@ -36,8 +38,9 @@ class EffectLayer:
             dy += math.cos(phase * 1.7) * 0.020 * amp * env
         return dx, dy
 
-    def _draw_effects(self, p: QPainter, w: float, h: float, t_ms: float, effects=None) -> None:
-        """把当前时刻的特效画在整条带之上。"""
+    def _draw_effects(self, p: QPainter, w: float, h: float, t_ms: float, effects=None,
+                      *, behind_notes: bool = False) -> None:
+        """扩散光带在音符下方，其余画面特效在最上层。"""
         if effects is None:
             effects = self._active_effects(t_ms)
         if not effects:
@@ -45,7 +48,10 @@ class EffectLayer:
         jx = self.judge_x(w)
         for _cue, spec, u in effects:
             kind = str(getattr(spec, "kind", "flash") or "flash")
-            strength = max(0.0, min(2.0, float(getattr(spec, "intensity", 1.0))))
+            if (kind == "burst") != behind_notes:
+                continue
+            limit = 3.0 if kind == "burst" else 2.0
+            strength = max(0.0, min(limit, float(getattr(spec, "intensity", 1.0))))
             color = qc(str(getattr(spec, "color", "#ffffff") or "#ffffff"))
             if kind == "flash":
                 a = min(1.0, u * 14.0) * (1.0 - u) ** 1.4 * 0.85 * strength
@@ -60,32 +66,60 @@ class EffectLayer:
 
     def _draw_burst(self, p: QPainter, w: float, h: float, jx: float,
                     u: float, strength: float, color: QColor) -> None:
-        """判定点向两侧扩散的白色六边形（参考视频里的「刷」一下）。"""
-        k = 1.0 - (1.0 - u) ** 3            # 先快后慢
-        alpha = (1.0 - u) ** 1.2 * 0.92 * min(1.0, strength)
-        if alpha <= 0.004:
+        """从判定点亮起，外沿先行，内沿稍后追上，让中心重新透出。"""
+        if strength <= 0 or w <= 0 or h <= 0:
             return
-        reach = (w * 0.62) * k              # 从判定点向两侧铺开的宽度
-        tip = h * 0.55 * (0.4 + 0.6 * k)    # 尖端高度
-        x0 = max(-w * 0.2, jx - reach)
-        x1 = min(w * 1.2, jx + reach)
-        poly = QPolygonF([
-            QPointF(x0 - tip, h * 0.5),
-            QPointF(x0, 0.0),
-            QPointF(x1, 0.0),
-            QPointF(x1 + tip, h * 0.5),
-            QPointF(x1, h),
-            QPointF(x0, h),
-        ])
+        note_height = self.content_h(h) * self.rs.note_size
+        half = min(h * 0.42, max(h * 0.08, note_height * 0.80), w * 0.12)
+        half *= 0.62 + 0.38 * min(1.0, u / 0.12)
+        span = max(jx, w - jx)
+        front = half + span * (1.0 - (1.0 - min(1.0, u / 0.54)) ** 1.6)
+        tail = (span + half) * (max(0.0, u - 0.22) / 0.78) ** 1.25
+        alpha = math.sqrt(strength) * min(1.0, (1.0 - u) / 0.24)
+        highlight = mix(color, WHITE, 0.48)
+
+        # 两个同心轮廓按奇偶规则镂空，透明导出时不擦除已有图层。
+        band = QPainterPath()
+        for extent in (front, tail):
+            if extent <= 0:
+                continue
+            bevel = min(half, extent)
+            shoulder = extent - bevel
+            band.moveTo(-extent, 0)
+            band.lineTo(-shoulder, -bevel)
+            band.lineTo(shoulder, -bevel)
+            band.lineTo(extent, 0)
+            band.lineTo(shoulder, bevel)
+            band.lineTo(-shoulder, bevel)
+            band.closeSubpath()
+
         p.save()
-        p.setPen(Qt.NoPen)
-        p.setBrush(QBrush(qc(color.name(), min(1.0, alpha))))
-        p.drawPolygon(poly)
-        # 判定点同时闪白
-        r = self.note_radius(h, self.th.style(self.th.active_rows()[0]
-                                              if self.th.active_rows() else "cyan"))
-        p.setBrush(QBrush(qc("#ffffff", min(1.0, alpha))))
-        p.drawEllipse(QPointF(jx, h * 0.5), r * 1.4, r * 1.4)
+        p.translate(jx, h * 0.5)
+        if u < 0.22:
+            radius = half * 1.85
+            glow = QRadialGradient(QPointF(0, 0), radius)
+            glow.setColorAt(0.0, qc(highlight, alpha * (1.0 - u / 0.22)))
+            glow.setColorAt(1.0, qc(color, 0.0))
+            p.fillRect(QRectF(-radius, -radius, 2 * radius, 2 * radius), glow)
+
+        gradient = QLinearGradient(0, 0, front, 0)
+        gradient.setSpread(QGradient.ReflectSpread)
+        gradient.setColorAt(0.0, qc(color, 0.50 * alpha))
+        gradient.setColorAt(0.72, qc(color, 0.86 * alpha))
+        gradient.setColorAt(1.0, qc(highlight, 0.98 * alpha))
+        p.fillPath(band, gradient)
+
+        # 尖端的亮边先划过，内侧再留一道逐渐消失的折线余光。
+        p.setBrush(Qt.NoBrush)
+        for tip, size, opacity in ((front, half, alpha),
+                                   (tail * 0.76, min(half, tail * 0.55), alpha * 0.58)):
+            if size <= 0:
+                continue
+            p.setPen(QPen(qc(highlight, opacity), half * 0.065, Qt.SolidLine, Qt.FlatCap, Qt.MiterJoin))
+            for side in (-1, 1):
+                edge = side * (tip - size)
+                p.drawPolyline(QPolygonF([QPointF(edge, -size), QPointF(side * tip, 0),
+                                          QPointF(edge, size)]))
         p.restore()
 
     def _draw_glow(self, p: QPainter, w: float, h: float, jx: float,

@@ -130,6 +130,7 @@ class BarRenderer(
             finally:
                 self.th.judge = orig_judge
                 p.setOpacity(1.0)
+        self._draw_effects(p, w, h, t_ms, effects, behind_notes=True)
         note_alpha = dip if scope == "all" else 1.0
         if note_alpha < 0.999:
             p.setOpacity(max(0.0, note_alpha))

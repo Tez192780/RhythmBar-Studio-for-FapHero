@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import copy
 import os
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
     QLabel, QListWidget, QPushButton, QVBoxLayout, QWidget, QMessageBox,
@@ -35,7 +35,7 @@ class StylePanel(QWidget):
         boxp = QGroupBox("预设")
         fp = QVBoxLayout(boxp)
         self.cb_preset = QComboBox()
-        self.cb_preset.addItem("（选择预设…）")
+        self.cb_preset.addItem("选择预设…")
         for name in PRESETS:
             self.cb_preset.addItem(name)
         self.cb_preset.currentIndexChanged.connect(self._apply_preset)
@@ -43,11 +43,11 @@ class StylePanel(QWidget):
         root.addWidget(boxp)
 
         pl = self.doc.project.theme.plate
-        box1 = QGroupBox("底板（那根条）")
+        box1 = QGroupBox("底板")
         f1 = QFormLayout(box1)
         self.cb_plate = QComboBox()
         self.cb_plate.addItem("有底板", "plate")
-        self.cb_plate.addItem("无底板（只有音符）", "none")
+        self.cb_plate.addItem("无底板", "none")
         self.cb_plate.currentIndexChanged.connect(self._apply)
         self.btn_plate = ColorButton(pl.color)
         self.btn_plate.colorChanged.connect(self._apply)
@@ -80,15 +80,23 @@ class StylePanel(QWidget):
         box2 = QGroupBox("判定点")
         f2 = QFormLayout(box2)
         self.cb_judge_mode = QComboBox()
-        self.cb_judge_mode.addItem("菱形式（原样）", "diamond")
-        self.cb_judge_mode.addItem("哑铃式（新，随 Beat 滑动）", "dumbbell")
+        self.cb_judge_mode.addItem("菱形式", "diamond")
+        self.cb_judge_mode.addItem("哑铃式", "dumbbell")
         self.cb_judge_mode.setToolTip(
             "哑铃式：上下两个圆点 + 竖杆 + 一根随 Beat 上下滑动的长条，"
             "到达最低点时正好是 Beat 命中判定区的瞬间")
         self.cb_judge_mode.currentIndexChanged.connect(self._apply)
         self.cb_judge_mode.currentIndexChanged.connect(self._apply_visibility)
         f2.addRow("判定点样式", self.cb_judge_mode)
-        self.chk_show_all = QCheckBox("显示全部选项（默认关闭；排查/查漏补缺时打开）")
+        self.lbl_judge_credit = QLabel()
+        self.lbl_judge_credit.setStyleSheet("color:#a1abb7; font-size:11px;")
+        self.lbl_judge_credit.setTextFormat(Qt.RichText)
+        self.lbl_judge_credit.setTextInteractionFlags(Qt.LinksAccessibleByMouse | Qt.LinksAccessibleByKeyboard)
+        self.lbl_judge_credit.setOpenExternalLinks(True)
+        self.lbl_judge_credit.setWordWrap(True)
+        f2.addRow("", self.lbl_judge_credit)
+        self.cb_judge_mode.currentIndexChanged.connect(self._update_judge_credit)
+        self.chk_show_all = QCheckBox("显示全部选项")
         self.chk_show_all.setToolTip("关闭时只显示当前判定区样式相关的选项，避免误调无关参数")
         self.chk_show_all.toggled.connect(self._apply_visibility)
         f2.addRow("", self.chk_show_all)
@@ -187,7 +195,7 @@ class StylePanel(QWidget):
         f2.addRow("小菱形透明度", self.sl_mini_alpha)
         root.addWidget(box2)
 
-        box2b = QGroupBox("哑铃参数（判定点样式选「哑铃式」时生效）")
+        box2b = QGroupBox("哑铃参数")
         f2b = QFormLayout(box2b)
         self.btn_dbcolor = ColorButton(str(getattr(js, "db_color", "#e9edf0") or "#e9edf0"))
         self.btn_dbcolor.setToolTip("哑铃本体的常驻颜色（命中时会按音符颜色短暂染色）")
@@ -250,7 +258,7 @@ class StylePanel(QWidget):
         self.sl_db_capc = FloatSlider(1.00, 2.00, getattr(js, "db_cap_pop_c", 1.16), 0.01, 2, "×")
         self.chk_db_capsplit.toggled.connect(self._sync_cap_split)
         self.cb_db_ease = QComboBox()
-        self.cb_db_ease.addItem("不缓入缓出（匀速）", "none")
+        self.cb_db_ease.addItem("匀速", "none")
         self.cb_db_ease.addItem("仅最高点缓入缓出", "top")
         self.cb_db_ease.addItem("最高点+最低点都缓动", "both")
         self.cb_db_ease.setToolTip("胶囊在两端的速度曲线；最低点就是命中点")
@@ -320,7 +328,7 @@ class StylePanel(QWidget):
         self._collect_mode_rows(f2)
 
         ax = self.doc.project.theme.axis
-        box2c = QGroupBox("横向中轴线（基础设置，所有判定区样式都生效）")
+        box2c = QGroupBox("横向中轴线")
         f2c = QFormLayout(box2c)
         self.chk_ax = QCheckBox("显示轴线")
         self.chk_ax.setChecked(bool(getattr(ax, "enabled", True)))
@@ -344,7 +352,7 @@ class StylePanel(QWidget):
         f2c.addRow("描边颜色", self.btn_axoc)
         root.addWidget(box2c)
 
-        box2d = QGroupBox("判定区分段（按时间）")
+        box2d = QGroupBox("判定区分段")
         v2d = QVBoxLayout(box2d)
         self.list_seg = QListWidget()
         self.list_seg.setMaximumHeight(110)
@@ -402,10 +410,10 @@ class StylePanel(QWidget):
         self.box_seg = box2d
 
         gs = self.doc.project.theme.ghost
-        box3 = QGroupBox("命中后残影（判定点左侧那串灰块）")
+        box3 = QGroupBox("命中后残影")
         f3 = QFormLayout(box3)
         self.cb_ghost = QComboBox()
-        self.cb_ghost.addItem("灰块（还原参考图）", "square")
+        self.cb_ghost.addItem("灰块", "square")
         self.cb_ghost.addItem("原样式淡出", "fade")
         self.cb_ghost.addItem("不显示", "off")
         self.cb_ghost.currentIndexChanged.connect(self._apply)
@@ -481,6 +489,7 @@ class StylePanel(QWidget):
         self.chk_idle.setChecked(bool(js.idle))
         i = self.cb_judge_mode.findData(str(getattr(js, "mode", "diamond")))
         self.cb_judge_mode.setCurrentIndex(max(0, i))
+        self._update_judge_credit()
         self.btn_dbcolor.setColor(str(getattr(js, "db_color", "#e9edf0") or "#e9edf0"))
         self.sl_db_circle.setValue(getattr(js, "db_circle_r", 0.040))
         self.sl_db_len.setValue(getattr(js, "db_half_len", 0.31))
@@ -754,6 +763,17 @@ class StylePanel(QWidget):
                 lw = label.widget() if label is not None else None
                 self._diamond_rows.append((lw, fw))
         self._apply_visibility()
+
+    def _update_judge_credit(self) -> None:
+        def link(name: str, url: str) -> str:
+            return f'<a href="{url}" style="color:#83c5ff">{name}</a>'
+
+        if self.cb_judge_mode.currentData() == "dumbbell":
+            authors = link("Fesutora", "https://www.iwara.tv/profile/fesutora")
+        else:
+            authors = trf("{first}、{second}", first=link("Lesmaker", "https://x.com/lesmakerfh"),
+                          second=link("PixelFH", "https://x.com/FhPixel"))
+        self.lbl_judge_credit.setText(trf("该样式参考 {authors}", authors=authors))
 
     def _apply_visibility(self, *_) -> None:
         """只显示当前样式相关的选项；勾了「显示全部」就全显示。"""

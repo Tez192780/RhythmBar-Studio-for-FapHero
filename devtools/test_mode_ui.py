@@ -50,11 +50,18 @@ def main() -> int:
     app.processEvents()
     check("菱形模式：菱形选项可见", hidden_rows() == 0, f"隐藏 {hidden_rows()}/{total}")
     check("菱形模式：哑铃参数组隐藏", p.box_db.isHidden())
+    credit = p.lbl_judge_credit
+    check("菱形模式：显示两个参考链接", credit.openExternalLinks()
+          and 'href="https://x.com/lesmakerfh"' in credit.text()
+          and 'href="https://x.com/FhPixel"' in credit.text()
+          and "Fesutora" not in credit.text())
 
     p.cb_judge_mode.setCurrentIndex(p.cb_judge_mode.findData("dumbbell"))
     app.processEvents()
     check("哑铃模式：菱形选项全部隐藏", hidden_rows() == total, f"隐藏 {hidden_rows()}/{total}")
     check("哑铃模式：哑铃参数组显示", not p.box_db.isHidden())
+    check("哑铃模式：只显示 Fesutora 链接", 'href="https://www.iwara.tv/profile/fesutora"' in credit.text()
+          and credit.text().count("href=") == 1)
     check("哑铃模式：通用项仍然可见（判定窗口）", not p.sl_window.isHidden())
     check("哑铃模式：通用项仍然可见（染色强度）", not p.sl_tint.isHidden())
 

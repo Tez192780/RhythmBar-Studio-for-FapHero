@@ -73,7 +73,7 @@ class ExportPanel(QWidget):
         self.lbl_alpha = QLabel()
         self.lbl_alpha.setWordWrap(True)
         self.cb_quality = QComboBox()
-        self.cb_quality.addItem(tr("快速（体积大 / 快）"), "fast")
+        self.cb_quality.addItem(tr("快速（体积大）"), "fast")
         self.cb_quality.addItem(tr("标准"), "balanced")
         self.cb_quality.addItem(tr("高质量（慢）"), "high")
         self.cb_quality.setToolTip(tr("只对 VP9 / VP8 / MP4 这类有损编码有效"))
@@ -105,7 +105,7 @@ class ExportPanel(QWidget):
         self.sp_h.setSingleStep(2)
         self.sp_h.valueChanged.connect(self._apply)
         self.cb_ss = QComboBox()
-        for s, label in ((1, tr("1× 快")), (2, tr("2× 抗锯齿（推荐）")), (3, tr("3× 最锐利"))):
+        for s, label in ((1, tr("1× 快")), (2, tr("2× 抗锯齿")), (3, tr("3× 最锐利"))):
             self.cb_ss.addItem(label, s)
         self.cb_ss.setToolTip(tr("导出时按倍数放大再缩回，边缘更干净；3× 明显更慢"))
         self.cb_ss.currentIndexChanged.connect(self._apply)

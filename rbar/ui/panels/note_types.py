@@ -28,7 +28,7 @@ class NoteTypePanel(QWidget):
         root.setContentsMargins(8, 8, 8, 8)
         root.setSpacing(6)
 
-        root.addWidget(QLabel("音符类型（行）"))
+        root.addWidget(QLabel("音符类型"))
         self.list = QListWidget()
         self.list.setDragDropMode(QAbstractItemView.InternalMove)
         self.list.setMaximumHeight(160)

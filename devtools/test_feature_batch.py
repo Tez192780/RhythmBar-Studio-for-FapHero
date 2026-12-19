@@ -12,7 +12,6 @@ import json
 import os
 import sys
 import tempfile
-import traceback
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -74,24 +73,35 @@ def main() -> int:
     check("工程版本号升到 4", int(raw.get("version", 0)) >= 4, str(raw.get("version")))
 
     # ---------------------------------------------------------- 2. 渲染
-    rp = make_demo_project()
-    rp.effects = [EffectCue(500.0, [EffectSpec("burst", 600.0, 1.5, "#ffffff")])]
+    rp = Project()
+    rp.theme.plate.mode = "none"
+    rp.render.judge_ratio = 0.35
+    burst = EffectSpec("burst", 400.0, 0.3, "#ff6633")
+    rp.effects = [EffectCue(500.0, [burst])]
     r = BarRenderer(rp)
-    w, h = int(rp.render.width), int(rp.render.height)
-    img = QImage(w, h, QImage.Format_ARGB32)
-    img.fill(0)
-    p = QPainter(img)
-    try:
-        r.render(p, w, h, 700.0)          # 特效进行中
-        r.render(p, w, h, 10.0)           # 无特效
-        ok, err = True, ""
-    except Exception:  # noqa: BLE001
-        ok, err = False, traceback.format_exc()
-    finally:
-        p.end()
-    check("渲染特效不崩", ok, err.splitlines()[-1] if err else "")
-    lit = sum(1 for x in range(0, w, 7) if img.pixelColor(x, h // 2).alpha() > 0)
-    check("特效把画面点亮了一部分", lit > 0, f"{lit} 个采样点不透明")
+    w, h = 960, 60
+    center = int(r.judge_x(w))
+
+    def frame(t_ms: float) -> QImage:
+        image = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
+        with QPainter(image) as painter:
+            r.render(painter, w, h, t_ms)
+        return image
+
+    early = frame(540)
+    split = frame(700)
+    end = frame(900)
+    burst.intensity = 0.0
+    muted = frame(700)
+    rp.effects = []
+    check("扩散结束和零强度均无残留", end == frame(900) and muted == frame(700))
+    baseline = frame(540)
+    check("扩散从偏置判定点向两侧展开", all(
+        early.pixelColor(center + dx, 22).alpha() > baseline.pixelColor(center + dx, 22).alpha()
+        for dx in (-60, 60)))
+    check("扩散中段中心透出，两翼保持着色", split.pixelColor(center + 60, 22) == muted.pixelColor(center + 60, 22)
+          and all(split.pixelColor(center + dx, 22).red() > split.pixelColor(center + dx, 22).blue()
+                  for dx in (-250, 250)))
 
     # ---------------------------------------------------------- 3. 历史面板
     win = MainWindow(AppSettings())
