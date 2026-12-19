@@ -16,6 +16,8 @@ class TimelineInteraction:
         self._mode = ""
         self._anchor = self._hover = self._rubber = self._clip_drag = None
         self._effect_drag = None
+        self._fx_offset = 0
+        self._fx_key = None
         self._painted_notes = []
         self._drag_orig = {}
         self._snap_guide = None
@@ -191,6 +193,9 @@ class TimelineInteraction:
             self._press_ms = st.view_t0
             self.setCursor(Qt.ClosedHandCursor)
             return
+        if not self.is_fx_row(pos.y()) and st.selected_effect >= 0:
+            st.selected_effect = st.selected_spec = -1
+            self.effectSelected.emit(-1)
         if ev.button() == Qt.RightButton:
             self._open_context_menu(pos)
             return
@@ -214,13 +219,15 @@ class TimelineInteraction:
             if pos.x() < GUTTER:
                 return
             if ev.button() == Qt.LeftButton:
-                idx, resize = self._fx_hit(pos)
-                st.selected_effect = idx
+                idx, spec_index, part = self._fx_target(pos)
+                resize = part == "tail"
+                self.doc.clear_selection()
+                st.selected_effect, st.selected_spec = idx, spec_index
                 if idx >= 0 and idx < len(self.doc.project.effects):
                     self.effectDragStarted.emit()
                     self._press_pos = pos
                     self._mode = "effect"
-                    self._effect_drag = EffectDrag(self.doc, resize)
+                    self._effect_drag = EffectDrag(self.doc, resize, single=part == "body")
                     self.setCursor(Qt.SizeHorCursor if resize else Qt.ClosedHandCursor)
                     self.seekRequested.emit(self._effect_drag.start)
                 else:
@@ -295,7 +302,7 @@ class TimelineInteraction:
         snap = None if modifiers & Qt.AltModifier else self.snap
         if drag.update(delta, snap):
             cue = drag.cue
-            self.statusMessage.emit(f"{fmt_time(cue.t)}   ·   {cue.dur_ms:.0f} ms")
+            self.statusMessage.emit(f"{tr(drag.spec.label())}   ·   {fmt_time(cue.t)}   ·   {drag.spec.dur_ms:.0f} ms")
             self.effectPreviewChanged.emit()
             self.update()
 
@@ -372,8 +379,11 @@ class TimelineInteraction:
 
         # 悬停
         if self.is_fx_row(pos.y()):
-            idx, resize = self._fx_hit(pos)
-            self.setCursor(Qt.SizeHorCursor if resize else Qt.OpenHandCursor if idx >= 0 else Qt.ArrowCursor)
+            idx, spec_index, part = self._fx_target(pos)
+            self.setCursor(Qt.SizeHorCursor if part == "tail" else Qt.OpenHandCursor if idx >= 0 else Qt.ArrowCursor)
+            if idx >= 0:
+                spec = self.doc.project.effects[idx].specs[spec_index]
+                self.statusMessage.emit(f"{tr(spec.label())}   ·   {spec.dur_ms:.0f} ms")
             return
         n = self._note_at(pos)
         bpm = self._bpm_at(pos) if pos.y() <= BPM_H else -1
@@ -456,9 +466,10 @@ class TimelineInteraction:
                 self.bpmEditRequested.emit(idx)
             return
         if self.is_fx_row(pos.y()) and pos.x() >= GUTTER:
-            idx = self._fx_at(pos)
+            idx, spec_index, _ = self._fx_target(pos)
             if idx >= 0:
                 self.doc.state.selected_effect = idx
+                self.doc.state.selected_spec = spec_index
                 self.effectSelected.emit(idx)
             else:
                 self.effectCreateRequested.emit(max(0.0, self.snap(self.x_to_ms(pos.x()))))
@@ -471,7 +482,12 @@ class TimelineInteraction:
     def wheelEvent(self, ev) -> None:  # noqa: N802
         delta = ev.angleDelta().y()
         mods = ev.modifiers()
-        if mods & Qt.ControlModifier or mods & Qt.AltModifier:
+        if (not mods and self.is_fx_row(ev.position().y())
+                and len(self._fx_lanes()) > self._fx_capacity()):
+            last = len(self._fx_lanes()) - self._fx_capacity()
+            self._fx_offset = max(0, min(last, self._fx_offset + (-1 if delta > 0 else 1)))
+            self.update()
+        elif mods & Qt.ControlModifier or mods & Qt.AltModifier:
             self.zoom_at(ev.position().x(), 1.18 if delta > 0 else 1 / 1.18)
         elif mods & Qt.ShiftModifier:
             self.scroll_by(-delta / 120.0 * 120.0 / max(1e-6, self.doc.state.px_per_ms))

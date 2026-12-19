@@ -2,22 +2,19 @@
 
 from __future__ import annotations
 
-from itertools import chain
-
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPolygonF
 from ...i18n import tr, trf
 from ...rendering.colors import paint_brush, parse_paint
-from .constants import GUTTER, BPM_H, RULER_H, NOTE_W, PLAYHEAD, SEL, LOOP, RANGE_C
+from .constants import GUTTER, BPM_H, RULER_H, FX_H, NOTE_W, PLAYHEAD, SEL, LOOP, RANGE_C
 
 
 class OverlayPainting:
     def _draw_effect_cues(self, p: QPainter, w: int) -> None:
         # 特效点是可拖动的前景；改变起点或时长不应重建整条波形缓存。
         top, height = self._fx_top(), self._fx_h()
-        cy = top + height / 2
         cues = self.doc.project.effects
-        selected = self.doc.state.selected_effect
+        state = self.doc.state
         p.save()
         p.setClipRect(QRectF(GUTTER, top, max(0, w - GUTTER), height))
         p.setFont(self._small)
@@ -25,26 +22,39 @@ class OverlayPainting:
             p.setPen(QColor("#8b809c"))
             p.drawText(QRectF(GUTTER + 12, top, w - GUTTER - 20, height), Qt.AlignVCenter | Qt.AlignLeft,
                        tr("特效轨：双击这里添加一个特效点"))
-        # 选中的条最后画；即使起点已滚出屏幕，也保留可见的末端。
-        others = ((i, cue) for i, cue in enumerate(cues) if i != selected)
-        active_cue = [(selected, cues[selected])] if 0 <= selected < len(cues) else []
-        for i, cue in chain(others, active_cue):
-            x, end = self.ms_to_x(cue.t), self.ms_to_x(cue.t + cue.dur_ms)
-            if end < GUTTER - 6 or x > w + 8:
-                continue
-            active = i == selected
-            color = QColor("#ffd166" if active else "#b59afa")
-            p.fillRect(QRectF(x, top + 3, end - x, height - 6), QColor(152, 107, 255, 73 if active else 36))
-            p.fillRect(QRectF(x, top + height - 6, end - x, 3), color)
-            p.fillRect(QRectF(end - 2, top + height - 12, 4, 10), color)
-            rr = 6 if active else 5
-            p.setPen(QPen(QColor("#ffffff" if active else "#c9b8ee"), 1.2))
-            p.setBrush(QBrush(color))
-            p.drawPolygon(QPolygonF([QPointF(x, cy - rr), QPointF(x + rr, cy),
-                                     QPointF(x, cy + rr), QPointF(x - rr, cy)]))
-            label = " + ".join(tr(spec.label()) for spec in cue.specs)
-            p.setPen(QColor("#e6edf3" if active else "#b8aecf"))
-            p.drawText(QRectF(x + rr + 3, top, 160, height - 4), Qt.AlignVCenter | Qt.AlignLeft, label)
+        lanes = self._fx_lanes()
+        colors = ("#b59afa", "#63d6e8", "#f099c7", "#8edca5", "#95b9ff")
+        for row, items in enumerate(lanes[self._fx_offset:self._fx_offset + self._fx_capacity()]):
+            y = top + row * FX_H
+            cy = y + FX_H / 2
+            for column, (i, j) in enumerate(items):
+                cue = cues[i]
+                spec = cue.specs[j]
+                x, end = self.ms_to_x(cue.t), self.ms_to_x(cue.t + spec.dur_ms)
+                if end < GUTTER - 6 or x > w + 8:
+                    continue
+                active = i == state.selected_effect and j == state.selected_spec
+                color = QColor("#ffd166" if active else colors[(row + self._fx_offset) % len(colors)])
+                fill = QColor(color)
+                fill.setAlpha(62 if active else 34)
+                p.fillRect(QRectF(x, y + 2, end - x, FX_H - 4), fill)
+                p.fillRect(QRectF(x, y + FX_H - 6, end - x, 3), color)
+                p.fillRect(QRectF(end - 2, y + FX_H - 14, 4, 12), color)
+                rr = 6 if active else 5
+                p.setPen(QPen(QColor("#ffffff") if active else color.lighter(120), 1.2))
+                p.setBrush(color)
+                p.drawPolygon(QPolygonF([QPointF(x, cy - rr), QPointF(x + rr, cy),
+                                         QPointF(x, cy + rr), QPointF(x - rr, cy)]))
+                label = tr(spec.label())
+                next_x = w
+                if column + 1 < len(items):
+                    next_x = self.ms_to_x(cues[items[column + 1][0]].t) - 8
+                text_x = x + rr + 4
+                if end - text_x < p.fontMetrics().horizontalAdvance(label) + 4:
+                    text_x = end + 5
+                p.setPen(QColor("#fff0c3") if active else color.lighter(117))
+                p.drawText(QRectF(text_x, y, max(0, next_x - text_x), FX_H - 5),
+                           Qt.AlignVCenter | Qt.AlignLeft, label)
         p.restore()
 
     def _style_cache(self, key: str):

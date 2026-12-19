@@ -77,6 +77,9 @@ class TimelineWidget(
         self._spec = None
         self._spec_clip_id = ""
         self._effect_drag = None
+        self._fx_key = None
+        self._fx_offset = 0
+        self._fx_rows = []
         self._clip_drag = None
         self._clip_hover = None
         self._snap_guide = None

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from heapq import heappop, heappush
+
 from PySide6.QtCore import QPoint, QPointF, QRectF
 from ...core import notes
 from ...model import Note
@@ -61,7 +63,7 @@ class TimelineLayout:
 
     def _row_h(self) -> float:
         n = max(1, len(self.rows()))
-        extra = FX_H  # 特效轨固定占位
+        extra = self._fx_h()
         extra += VIDEO_H if self._video_items and self.doc.state.show_video else 0
         if self._audio_items:
             extra += AUDIO_WAVE_H
@@ -79,8 +81,46 @@ class TimelineLayout:
     def _fx_top(self) -> float:
         return self._rows_bottom()
 
+    def _fx_lanes(self):
+        """Assign overlapping effects separate rows. Paint and hit-testing use the same layout."""
+        project = self.doc.project
+        key = (project, id(project.effects), len(project.effects), project.effect_revision,
+               self.doc.state.px_per_ms, self._fx_capacity())
+        if self._fx_key != key:
+            lanes, free, busy = [[]], [0], []
+            padding = 12 / self.doc.state.px_per_ms
+            for i, cue in sorted(enumerate(project.effects), key=lambda pair: pair[1].t):
+                while busy and busy[0][0] <= cue.t:
+                    _, lane = heappop(busy)
+                    heappush(free, lane)
+                for j, spec in enumerate(cue.specs):
+                    if not free:
+                        heappush(free, len(lanes))
+                        lanes.append([])
+                    lane = heappop(free)
+                    lanes[lane].append((i, j))
+                    heappush(busy, (cue.t + spec.dur_ms + padding, lane))
+            self._fx_key = key
+            self._fx_rows = lanes
+            self._fx_offset = min(self._fx_offset, max(0, len(lanes) - self._fx_capacity()))
+        return self._fx_rows
+
+    def _fx_capacity(self) -> int:
+        media = self._video_h() + self._audio_h() + self._spec_h()
+        available = self.height() - BPM_H - RULER_H - ROW_H * len(self.rows()) - media
+        return max(1, min(6, int(available // FX_H)))
+
     def _fx_h(self) -> float:
-        return FX_H
+        return FX_H * min(self._fx_capacity(), len(self._fx_lanes()))
+
+    def reveal_effect(self) -> None:
+        state = self.doc.state
+        target = (state.selected_effect, state.selected_spec)
+        for lane, items in enumerate(self._fx_lanes()):
+            if target in items:
+                self._fx_offset = max(lane + 1 - self._fx_capacity(), min(lane, self._fx_offset))
+                break
+        self.update()
 
     def is_fx_row(self, y: float) -> bool:
         return self._fx_top() <= y < self._fx_top() + self._fx_h()
@@ -219,31 +259,28 @@ class TimelineLayout:
         dx = pos.x() - x2
         return n if 4.0 <= dx <= 10.0 else None
 
-    def _fx_hit(self, pos: QPoint) -> tuple[int, bool]:
-        """返回命中序号、是否拖右端。窄条的上下两半也能分别选中起点和终点。"""
+    def _fx_target(self, pos: QPoint) -> tuple[int, int, str]:
+        """The lower grip stays accessible even if a short effect is only a pixel wide."""
         if pos.x() < GUTTER or not self.is_fx_row(pos.y()):
-            return -1, False
-        best = None
-        x = pos.x()
-        lower = pos.y() >= self._fx_top() + self._fx_h() - 10
-        for i, cue in enumerate(self.doc.project.effects):
-            left, right = self.ms_to_x(cue.t), self.ms_to_x(cue.t + cue.dur_ms)
-            head, tail = abs(x - left), abs(x - right)
-            if tail <= 6 and (lower or tail < head):
-                rank = (0 if lower else 1, tail, True)
-            elif head <= 8:
-                rank = (1 if lower else 0, head, False)
-            elif left < x < right:
-                rank = (2, 0, False)
-            else:
-                continue
-            key = (*rank[:2], i != self.doc.state.selected_effect, -i)
-            if best is None or key < best[0]:
-                best = (key, i, rank[2])
-        return (-1, False) if best is None else best[1:]
+            return -1, -1, ""
+        row, y = divmod(pos.y() - self._fx_top(), FX_H)
+        items = self._fx_lanes()[self._fx_offset + int(row)]
+        for i, j in items:
+            cue = self.doc.project.effects[i]
+            left = self.ms_to_x(cue.t)
+            right = self.ms_to_x(cue.t + cue.specs[j].dur_ms)
+            head, tail = abs(pos.x() - left), abs(pos.x() - right)
+            if tail <= 6 and (y >= FX_H - 10 or tail < head):
+                return i, j, "tail"
+            if head <= 7:
+                return i, j, "head"
+            if left < pos.x() < right:
+                return i, j, "body"
+        return -1, -1, ""
 
-    def _fx_at(self, pos: QPoint) -> int:
-        return self._fx_hit(pos)[0]
+    def _fx_hit(self, pos: QPoint) -> tuple[int, bool]:
+        index, _, part = self._fx_target(pos)
+        return index, part == "tail"
 
     def _bpm_at(self, pos: QPoint) -> int:
         if pos.y() > BPM_H:

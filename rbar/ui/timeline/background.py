@@ -33,7 +33,7 @@ class BackgroundCache:
             st.snap_divisor, st.current_lane, tuple(rows),
             tuple((th.style(k).name, th.style(k).color) for k in rows),
             clip_sig, st.selected_clip_id, st.show_video, st.show_spectrum,
-            round(self._dur_ms, 2), spec_sig,
+            round(self._dur_ms, 2), spec_sig, self._fx_h(), self._fx_offset, len(self._fx_lanes()),
         )
 
     def _bg_buffer(self, pw: int, h: int) -> QPixmap:

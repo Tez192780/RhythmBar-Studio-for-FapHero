@@ -472,6 +472,7 @@ class MainWindow(QMainWindow):
         self.timeline.effectSelected.connect(self._on_effect_selected)
         self.timeline.effectCreateRequested.connect(self._create_effect_at)
         self.panel_effect.changed.connect(self.on_visual_changed)
+        self.panel_effect.specSelected.connect(self.timeline.reveal_effect)
         self.panel_effect.createRequested.connect(
             lambda: self._create_effect_at(self.position_ms))
         self.doc.audioNeedsReload.connect(self._rebuild_media)
@@ -1135,7 +1136,12 @@ class MainWindow(QMainWindow):
         self.doc.set_selection(list(self.doc.project.chart.notes))
 
     def delete_selection(self) -> None:
-        self.timeline.delete_selected()
+        if self.doc.selection:
+            self.timeline.delete_selected()
+        elif self.doc.state.selected_effect >= 0:
+            self.panel_effect.delete_selected_spec()
+        elif self._selected_clip() is not None:
+            self.delete_selected_clip()
 
     def copy_notes(self) -> None:
         sel = sorted(self.doc.selection, key=lambda n: n.t)
@@ -1451,7 +1457,6 @@ class MainWindow(QMainWindow):
         self.panel_score.project_changed()
         self.doc.cancel()
         self.panel_effect.cancel_edit()
-        self.doc.undo_stack.clear()
         self.doc.selection.clear()
         self.doc.mark_clean()
         self.doc.state = type(self.doc.state)()
@@ -1935,12 +1940,12 @@ class MainWindow(QMainWindow):
             "  右键 = 改类型/量化/删除/从这一点填充（有框选时隐藏“从这一点”）\n"
             "  Ctrl+滚轮 = 缩放；Shift+滚轮 = 平移；中键拖动 = 平移\n\n"
             "【特效轨】\n"
-            "  双击空白处新建特效点，默认全屏闪白，强度 0.3。拖动菱形或色条移动，Alt 临时关闭吸附。\n"
-            "  拖动右端手柄调时长，多条叠加特效按原时长比例缩放。\n"
+            "  双击空白处新建特效点，默认全屏闪白，强度 1.0。拖菱形移动整组，拖色条移动单条，Alt 临时关闭吸附。\n"
+            "  点击色条选中单条特效，拖动各自的右端手柄独立调节时长。\n"
             "  一个特效点可以叠多条特效：全屏闪白 / 判定点扩散 / 画面震动 / 发光脉冲 / 横向扫光，\n"
             "  每条都能单独调时长、强度、颜色。预览和导出视频里效果一致。\n\n"
             "【撤销历史】\n"
-            "  右侧「历史」页列出撤销栈里的每一步，点任意一行就能跳过去（前后都行）。\n\n"
+            "  右侧「历史」页可跳转到任意一步。工程会保存最近 150 步操作和当前位置。\n\n"
             "【样式包 .rbarstyle】\n"
             "  手动保存工程后可在同一目录保存音符种类与判定点设置，外观页也能单独保存。\n"
             "  文件菜单可导入样式包，或导出包含条带参数的完整样式包。\n\n"
@@ -2045,10 +2050,7 @@ class MainWindow(QMainWindow):
             if self.doc.selection:
                 self.nudge_selection_row(1)
         elif cid == "delete":
-            if self.doc.selection:
-                self.delete_selection()
-            elif self._selected_clip() is not None:
-                self.delete_selected_clip()
+            self.delete_selection()
         elif cid == "snap":
             st.snap_on = not st.snap_on
             self.panel_chart.refresh()

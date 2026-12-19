@@ -355,7 +355,7 @@ class EffectSpec:
 
     kind: str = "flash"
     dur_ms: float = EFFECT_DEFAULT_DUR["flash"]
-    intensity: float = 0.3
+    intensity: float = 1.0
     color: str = "#ffffff"
 
     def label(self) -> str:
@@ -497,6 +497,7 @@ class Project:
         self.theme = Theme()
         self.render = RenderSettings()
         self.export = ExportSettings()
+        self.undo_stack = UndoStack()
         self.effects: list[EffectCue] = []   # 特效轨道上的时间点
         self.audio_path: str = ""      # 兼容旧工程：= 第一个音频片段
         self.video_path: str = ""      # 兼容旧工程：= 第一个视频片段
@@ -505,14 +506,16 @@ class Project:
         self.path: str = ""
         self._clip_cache_key = None
         self._effect_key = None
+        self.effect_revision = 0
 
     # --------------------------------------------------------- 特效辅助
     def sort_effects(self) -> None:
         self.effects.sort(key=lambda c: float(c.t))
-        self._effect_key = None
+        self.invalidate_effects()
 
     def invalidate_effects(self) -> None:
         self._effect_key = None
+        self.effect_revision += 1
 
     def visible_effects(self, t_ms: float):
         key = (id(self.effects), len(self.effects))
@@ -630,7 +633,7 @@ class Project:
             "export": self.export.to_dict(),
         }
 
-    def load_dict(self, d: dict) -> None:
+    def load_dict(self, d: dict, *, base: str = "") -> None:
         """就地更新（保持 chart 对象身份不变，撤销/重做后旧引用依然有效）。"""
         if not isinstance(d, dict) or d.get("app") not in (None, "rbar") or not isinstance(d.get("chart"), dict):
             raise ValueError("不是有效的节奏条工程")
@@ -712,6 +715,8 @@ class Project:
                 c = self.nearest_note_clip(n.t) if old_version < 3 else self.audio_clip_at(n.t)
                 n.clip_id = c.id if c else ""
 
+        self.undo_stack = UndoStack.from_dict(d.get("history"), len(self.chart), base)
+
         # 兼容字段
         acs = self.audio_clips
         vcs = self.video_clips
@@ -735,6 +740,8 @@ class Project:
         """
         d = self.to_dict()
         base = os.path.dirname(os.path.abspath(path))
+        if self.undo_stack.can_undo() or self.undo_stack.can_redo():
+            d["history"] = self.undo_stack.to_dict(lambda source: self._rel(source, base))
         d["audio_path"] = self._rel(self.audio_path, base)
         d["video_path"] = self._rel(self.video_path, base)
         for cd, raw in zip(d["clips"], self.clips):
@@ -760,8 +767,8 @@ class Project:
         with open(path, "r", encoding="utf-8") as f:
             d = json.load(f)
         p = Project()
-        p.load_dict(d)
         base = os.path.dirname(os.path.abspath(path))
+        p.load_dict(d, base=base)
         for key in ("audio_path", "video_path"):
             v = d.get(key, "")
             if v and not os.path.isabs(v):

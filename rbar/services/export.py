@@ -5,13 +5,13 @@ import copy
 import threading
 
 from ..exporter import export_video
-from ..model import Project
+from ..model import Project, UndoStack
 from .tasks import Task
 
 
 class ExportJob(Task):
     def __init__(self, project: Project, ffmpeg: str, duration_ms: float, parent=None):
-        snapshot = copy.deepcopy(project)
+        snapshot = copy.deepcopy(project, {id(project.undo_stack): UndoStack()})
         stop = threading.Event()
 
         def encode():

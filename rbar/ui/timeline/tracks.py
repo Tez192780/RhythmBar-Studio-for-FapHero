@@ -9,6 +9,7 @@ from PySide6.QtGui import QBrush, QColor, QPainter, QPen, QPolygonF
 from ...i18n import tr
 from ...rendering.colors import sample_color
 from .constants import (
+    FX_H,
     GUTTER, BPM_H, RULER_H, BG_ROW, BG_ROW_ALT, BG_ROW_ACTIVE, GRID, GRID_BAR, GRID_SUB, WAVE,
     WAVE_EDGE, RULER_BG, RULER_FG, BPM_BG, fmt_time,
 )
@@ -188,8 +189,13 @@ class TrackPainting:
         p.fillRect(QRectF(0, y0, GUTTER, hh), QColor("#191424"))
         p.setPen(QColor("#c9a8ff"))
         p.setFont(self._small)
-        p.drawText(QRectF(8, y0, GUTTER - 12, hh),
-                   Qt.AlignVCenter | Qt.AlignLeft, tr("特效轨"))
+        lanes = self._fx_lanes()
+        for row in range(min(self._fx_capacity(), len(lanes))):
+            label = tr("特效轨")
+            if len(lanes) > 1:
+                label += f"  {row + self._fx_offset + 1} / {len(lanes)}"
+            p.drawText(QRectF(8, y0 + row * FX_H, GUTTER - 12, FX_H),
+                       Qt.AlignVCenter | Qt.AlignLeft, label)
 
     # -- 每个音频片段自己的波形
     def _draw_wave(self, p: QPainter, w: int) -> None:

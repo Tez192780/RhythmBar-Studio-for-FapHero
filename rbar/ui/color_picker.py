@@ -446,7 +446,7 @@ class ColorDialog(QDialog):
         if kind in ('linear', 'radial'):
             other = QColor.fromHsv((self.hue + 90) % 360, 200, 255, color.alpha())
             stops += ((1000, hex_color(other)),)
-        self._load(Paint(kind, stops, seconds=4 if kind == 'rgb' else 0))
+        self._load(Paint(kind, stops, seconds=1.5, span=10) if kind == 'rgb' else Paint(kind, stops))
 
     def _motion(self):
         self.paint = replace(self.paint, angle=self.angle.value(), seconds=self.seconds.value(),

@@ -19,6 +19,7 @@ class EditorState:
     snap_divisor: float = 4.0        # 每拍切多少格；4 = 十六分音符
     current_lane: int = 0            # 当前绘制的行
     selected_effect: int = -1         # 选中的特效点序号（-1 = 无）
+    selected_spec: int = -1           # 当前特效点内的单条特效
     selected_clip_id: str = ""        # 选中的媒体片段（BPM/偏移/切分目标）
     tool: str = "select"             # select = 选择/拖拽；draw = 放置音符；range = 框选区间
     loop_on: bool = False
@@ -64,7 +65,6 @@ class Doc(QObject):
         super().__init__(parent)
         self.project = project or Project()
         self.state = EditorState()
-        self.undo_stack = UndoStack()
         self.selection: set[Note] = set()
         self._dirty = False
         self._pending: dict | None = None
@@ -73,6 +73,10 @@ class Doc(QObject):
         self._pending_notes = None
         self.note_revision = 0
         self.last_changes = changes.ChangeSet()
+
+    @property
+    def undo_stack(self) -> UndoStack:
+        return self.project.undo_stack
 
     def _notify(self, label, fields):
         self.last_changes = changes.ChangeSet(fields)
@@ -89,8 +93,12 @@ class Doc(QObject):
         changes.restore(self.project, snap)
         if "effect_index" in snap:
             self.state.selected_effect = snap["effect_index"]
-        if "effects" in snap and not 0 <= self.state.selected_effect < len(self.project.effects):
-            self.state.selected_effect = -1
+        if "effects" in snap:
+            self.state.selected_spec = snap.get("spec_index", self.state.selected_spec)
+            if not 0 <= self.state.selected_effect < len(self.project.effects):
+                self.state.selected_effect = self.state.selected_spec = -1
+            elif self.state.selected_spec >= len(self.project.effects[self.state.selected_effect].specs):
+                self.state.selected_spec = -1
         if "clips" in snap and not self.project.clip_by_id(self.state.selected_clip_id):
             self.state.selected_clip_id = ""
         self.selection.clear()
@@ -134,6 +142,8 @@ class Doc(QObject):
         fields = {k for k in before if before[k] != after[k]}
         if not fields:
             return
+        if "effects" in fields and "effect_index" in before:
+            fields.update(("effect_index", "spec_index"))
         self.undo_stack.push(label, {k: before[k] for k in fields}, {k: after[k] for k in fields})
         self._mark_dirty(True)
         if emit:
@@ -193,7 +203,8 @@ class Doc(QObject):
 
     def effect_snapshot(self) -> dict:
         return {"effects": [e.to_dict() for e in self.project.effects],
-                "effect_index": self.state.selected_effect}
+                "effect_index": self.state.selected_effect,
+                "spec_index": self.state.selected_spec}
 
     def commit_external(self, label: str, before: dict, *, emit=True) -> None:
         """Submit a mixed snapshot or an effects-only live edit."""

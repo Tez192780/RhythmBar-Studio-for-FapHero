@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSignalBlocker, Signal
+from PySide6.QtCore import QEvent, QSignalBlocker, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton,
     QVBoxLayout, QWidget,
@@ -21,6 +21,7 @@ class EffectPanel(QWidget):
     """
 
     changed = Signal()             # 数据已改，时间轴 / 预览需要重画
+    specSelected = Signal()
     createRequested = Signal()     # 在播放头处新建（主窗口负责统一快照）
 
     def __init__(self, doc: Doc, parent=None):
@@ -79,7 +80,7 @@ class EffectPanel(QWidget):
         sv.addLayout(add)
         root.addWidget(self.box_specs)
 
-        tip = QLabel(tr("拖动菱形或色条移动特效点，按住 Alt 可临时关闭吸附。拖动右端调节时长，叠加的特效按比例缩放。"))
+        tip = QLabel(tr("拖菱形移动整组，拖色条移动单条，拖右端调整该条时长。Alt 临时关闭吸附。"))
         tip.setWordWrap(True)
         tip.setStyleSheet("color:#8b949e;")
         root.addWidget(tip)
@@ -87,7 +88,8 @@ class EffectPanel(QWidget):
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(_scroll(inner))
+        self.scroll = _scroll(inner)
+        lay.addWidget(self.scroll)
         self.refresh()
 
     # ------------------------------------------------------------- 基础
@@ -146,6 +148,9 @@ class EffectPanel(QWidget):
         self._rebuild_specs(cue)
         self._loading = False
         self._refresh_title()
+        self._highlight_spec()
+        if self.doc.state.selected_spec >= 0:
+            QTimer.singleShot(0, self, self._reveal_spec)
 
     def sync(self) -> None:
         """轻量同步：只在特效列表结构变了时才重建控件。"""
@@ -161,6 +166,27 @@ class EffectPanel(QWidget):
                 with QSignalBlocker(field):
                     field.setValue(spec.dur_ms)
         self._refresh_title()
+
+    def _reveal_spec(self) -> None:
+        index = self.doc.state.selected_spec
+        if 0 <= index < self.spec_box.count():
+            self.scroll.ensureWidgetVisible(self.spec_box.itemAt(index).widget(), 0, 8)
+
+    def _highlight_spec(self) -> None:
+        for i in range(self.spec_box.count()):
+            box = self.spec_box.itemAt(i).widget()
+            border = "#ffd166" if i == self.doc.state.selected_spec else "#333a42"
+            box.setStyleSheet(f"QGroupBox {{ margin-top:0; padding-top:0; border:1px solid {border}; }}")
+
+    def eventFilter(self, obj, event):
+        if not self._loading and event.type() in (QEvent.MouseButtonPress, QEvent.FocusIn):
+            index = obj.property("specIndex")
+            if index is not None and index != self.doc.state.selected_spec:
+                self.doc.state.selected_spec = index
+                self.doc.clear_selection()
+                self._highlight_spec()
+                self.specSelected.emit()
+        return super().eventFilter(obj, event)
 
     def _refresh_title(self) -> None:
         cue = self._cue()
@@ -187,7 +213,6 @@ class EffectPanel(QWidget):
 
     def _spec_widget(self, cue, i: int, spec) -> QWidget:
         box = QGroupBox()
-        box.setStyleSheet('QGroupBox { margin-top:0; padding-top:0; }')
         f = QFormLayout(box)
         kind = QComboBox()
         for key, label in EFFECT_KINDS.items():
@@ -223,6 +248,9 @@ class EffectPanel(QWidget):
         f.addRow(tr("时长"), sp_dur)
         f.addRow(tr("强度"), sp_int)
         f.addRow(tr("颜色"), _row(cb_color, b_del))
+        for widget in (box, *box.findChildren(QWidget)):
+            widget.setProperty("specIndex", i)
+            widget.installEventFilter(self)
         return box
 
     # ------------------------------------------------------------- 编辑
@@ -242,8 +270,10 @@ class EffectPanel(QWidget):
         if self._loading:
             return
         if one_shot:
-            self.doc.edit("修改特效参数",
-                          lambda: setattr(spec, attr, value))
+            self.finish_edit()
+            before = self.doc.effect_snapshot()
+            setattr(spec, attr, value)
+            self.doc.commit_external("修改特效参数", before)
             self.changed.emit()
             return
         self._begin_edit("编辑特效")
@@ -267,29 +297,49 @@ class EffectPanel(QWidget):
             return
         kind = self.cb_kind.currentData() or "flash"
         spec = EffectSpec(kind, EFFECT_DEFAULT_DUR[kind])
-        self.doc.edit("添加特效", lambda: cue.specs.append(spec))
-        self.refresh()
+        self.finish_edit()
+        before = self.doc.effect_snapshot()
+        cue.specs.append(spec)
+        self.doc.state.selected_spec = len(cue.specs) - 1
+        self.doc.commit_external("添加特效", before)
+        self.sync()
+        self.specSelected.emit()
         self.changed.emit()
 
     def remove_spec(self, spec) -> None:
         cue = self._cue()
         if cue is None or len(cue.specs) <= 1:
             return
-        self.doc.edit("移除特效", lambda: cue.specs.remove(spec))
-        self.refresh()
+        self.finish_edit()
+        before = self.doc.effect_snapshot()
+        index = cue.specs.index(spec)
+        cue.specs.remove(spec)
+        self.doc.state.selected_spec = min(index, len(cue.specs) - 1)
+        self.doc.commit_external("移除特效", before)
+        self.sync()
+        self.specSelected.emit()
         self.changed.emit()
+
+    def delete_selected_spec(self) -> None:
+        cue = self._cue()
+        index = self.doc.state.selected_spec
+        if cue is None or not 0 <= index < len(cue.specs):
+            return
+        if len(cue.specs) == 1:
+            self.delete_current()
+        else:
+            self.remove_spec(cue.specs[index])
 
     def delete_current(self) -> None:
         cue = self._cue()
         if cue is None:
             return
-        def fn():
-            if cue in self.doc.project.effects:
-                self.doc.project.effects.remove(cue)
-            self.doc.state.selected_effect = min(
-                int(self.doc.state.selected_effect), len(self.doc.project.effects) - 1)
-        self.doc.edit("删除特效点", fn)
-        self.refresh()
+        self.finish_edit()
+        before = self.doc.effect_snapshot()
+        self.doc.project.effects.remove(cue)
+        self.doc.state.selected_effect = self.doc.state.selected_spec = -1
+        self.doc.commit_external("删除特效点", before)
+        self.sync()
         self.changed.emit()
 
     def create(self, t_ms: float) -> int:
@@ -297,11 +347,15 @@ class EffectPanel(QWidget):
         cue = EffectCue(float(t_ms))
         self.cb_kind.setCurrentIndex(self.cb_kind.findData("flash"))
 
-        def fn():
-            self.doc.project.effects.append(cue)
-            self.doc.project.sort_effects()
-            self.doc.state.selected_effect = self.doc.project.effects.index(cue)
-        self.doc.edit("新建特效点", fn)
-        self.refresh()
+        self.finish_edit()
+        before = self.doc.effect_snapshot()
+        self.doc.clear_selection()
+        self.doc.project.effects.append(cue)
+        self.doc.project.sort_effects()
+        self.doc.state.selected_effect = self.doc.project.effects.index(cue)
+        self.doc.state.selected_spec = 0
+        self.doc.commit_external("新建特效点", before)
+        self.sync()
+        self.specSelected.emit()
         self.changed.emit()
         return int(self.doc.state.selected_effect)
