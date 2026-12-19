@@ -28,6 +28,7 @@ from .audio import FFMPEG_NAME, find_ffmpeg
 from .model import Project
 from .tasks import PipeWatch
 from .render import BarRenderer
+from .rendering.colors import paint_brush
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -186,26 +187,29 @@ def bar_rect(project: Project, w: float, h: float) -> tuple[float, float, float,
 
 
 def draw_canvas(p, project: Project, w: int, h: int, t_ms: float, ss: int,
-                solid: QColor | None, renderer: BarRenderer | None = None) -> None:
+                solid: QColor | str | None, renderer: BarRenderer | None = None) -> None:
     """在 w×h 逻辑画布上画一帧（ss 为超采样倍数）。
 
     renderer 可复用（导出循环里只建一次），否则底板位图缓存每帧都会失效。
-    solid 同时传给渲染器：否则渲染器内部为透明背景做的清零会把实色背景擦掉。
+    背景按输出画布计算一次，避免透明色被重复叠加。
     """
     p.save()
-    if solid is not None:
-        p.fillRect(QRectF(0, 0, float(w) * ss, float(h) * ss), solid)
+    canvas = QRectF(0, 0, float(w) * ss, float(h) * ss)
+    p.setCompositionMode(QPainter.CompositionMode_Source)
+    background = paint_brush(solid, canvas, t_ms) if isinstance(solid, str) else solid
+    p.fillRect(canvas, background if background is not None else Qt.transparent)
+    p.setCompositionMode(QPainter.CompositionMode_SourceOver)
     x, y, bw, bh = bar_rect(project, float(w), float(h))
     p.translate(x * ss, y * ss)
     r = renderer or BarRenderer(project)
     r.p = project
-    r.render(p, bw * ss, bh * ss, t_ms, solid_bg=solid)
+    r.render(p, bw * ss, bh * ss, t_ms, clear=False)
     p.restore()
 
 
-def _solid_for(background: str, bg_color: str, fmt: str) -> QColor | None:
+def _solid_for(background: str, bg_color: str, fmt: str) -> QColor | str | None:
     if background == "color":
-        return QColor(bg_color)
+        return bg_color
     if background == "black":
         return QColor(0, 0, 0)
     if background == "white":

@@ -6,7 +6,8 @@ import math
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QPainter, QPainterPath, QPen, QRadialGradient
 from ..theme import JudgeStyle, NoteStyle
-from .primitives import qc, mix, WHITE, shape_path
+from .colors import paint_brush, sample_color
+from .primitives import qc, WHITE, shape_path
 
 
 class JudgeLayer:
@@ -155,13 +156,12 @@ class JudgeLayer:
         hit = n is not None and abs(dt) <= span
         if hit and js.flash:
             k = self._tint_k(dt) * max(0.0, min(1.0, float(js.tint)))
-        db_color = qc(str(getattr(js, "db_color", "") or js.idle_color))
-        color = mix(db_color, qc(st.color), k) if (st is not None and k > 0.001) else db_color
+        db_color = js.db_color or js.idle_color
+        tint = sample_color(st.color, t_ms) if st is not None and k > 0.001 else None
         outline_w_scale = max(0.0, float(getattr(js, "db_outline_w", 1.0)))
         outline_alpha = max(0.0, min(1.0, float(getattr(js, "db_outline_alpha", 1.0))))
         outline_src = (str(getattr(js, "db_outline_color", "") or "")
                        or (st.outline if st is not None else "#141a20"))
-        outline = qc(outline_src, outline_alpha)
         outline_on = outline_w_scale > 0.001 and outline_alpha > 0.001
 
         # 胶囊下落进程：最高点 0 → 最低点 1；用来把"渐大"夹到不超过下落时长
@@ -193,6 +193,9 @@ class JudgeLayer:
         hw = max(1.0, float(getattr(js, "db_handle_w", 0.016)) * h * scale_geo)
 
         p.save()
+        bounds = QRectF(jx - cw * 0.5, y_top - r_c, cw, y_bot - y_top + 2 * r_c)
+        color = paint_brush(db_color, bounds, t_ms, tint=tint, amount=k)
+        outline = paint_brush(outline_src, bounds, t_ms, outline_alpha)
         p.translate(jx + dx, cy + dy)
         p.scale(scale, scale)
         p.translate(-jx, -cy)
@@ -203,13 +206,13 @@ class JudgeLayer:
         rod_path = QPainterPath()
         rod_path.addRoundedRect(rod, rod_w * 0.5, rod_w * 0.5)
         p.setPen(QPen(outline, hw * 0.7 * outline_w_scale) if outline_on else Qt.NoPen)
-        p.setBrush(QBrush(color))
+        p.setBrush(color)
         p.drawPath(rod_path)
 
         # 2) 上下圆点（A 反馈时在命中瞬间膨胀）
         rr = r_c * pop_circle
         p.setPen(QPen(outline, r_c * 0.30 * outline_w_scale) if outline_on else Qt.NoPen)
-        p.setBrush(QBrush(color))
+        p.setBrush(color)
         p.drawEllipse(QPointF(jx, y_top), rr, rr)
         p.drawEllipse(QPointF(jx, y_bot), rr, rr)
 
@@ -220,13 +223,13 @@ class JudgeLayer:
         path = QPainterPath()
         path.addRoundedRect(rect, ch2 * 0.5, ch2 * 0.5)
         p.setPen(QPen(outline, ch * 0.16 * outline_w_scale) if outline_on else Qt.NoPen)
-        p.setBrush(QBrush(color))
+        p.setBrush(color)
         p.drawPath(path)
 
         # 命中扩散圈（默认关）
         if hit and k > 0.02 and bool(getattr(js, "db_ring", False)) and st is not None:
             rad = cw * (0.55 + 0.55 * (1.0 - k))
-            p.setPen(QPen(qc(st.color, 0.5 * k), max(1.0, cw * 0.03)))
+            p.setPen(QPen(paint_brush(st.color, bounds, t_ms, 0.5 * k), max(1.0, cw * 0.03)))
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(QPointF(jx, cap_y), rad, rad)
         p.restore()
@@ -254,19 +257,19 @@ class JudgeLayer:
         # 命中瞬间的扩散圈：只在判定点附近轻轻一圈，不要撑到 Beat 行之外
         if k > 0.02 and js.ring and st is not None:
             rr = r * (1.0 + 1.0 * (1.0 - k))
-            pen = QPen(qc(st.color, 0.45 * k))
+            pen = QPen(paint_brush(st.color, QRectF(jx - rr, y - rr, 2 * rr, 2 * rr), t_ms, 0.45 * k), 1.0)
             pen.setWidthF(max(1.0, r * 0.12 * k))
             p.setPen(pen)
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(QPointF(jx, y), rr, rr)
-        fill = qc(js.idle_color) if st is None or k <= 0 else mix(qc(js.idle_color), qc(st.color), k)
+        tint = sample_color(st.color, t_ms) if st is not None and k > 0 else None
         if k > 0.02:
             # 光晕：横向略长、纵向收紧（椭圆），衰减快，外圈用同色透明。
             # 半径由「光晕半径倍率」控制，默认 1.85×判定菱形半径。
             glow_rx = max(0.5, float(getattr(js, "glow_radius", 1.85))) * r
             glow_ry = glow_rx * 0.676
             a0 = 0.46 * k * float(js.glow)
-            gcol = st.color if st is not None else js.idle_color
+            gcol = tint or sample_color(js.idle_color, t_ms)
             g = QRadialGradient(QPointF(jx, y), glow_rx)
             g.setColorAt(0.0, qc(gcol, a0))
             g.setColorAt(0.45, qc(gcol, a0 * 0.55))
@@ -289,7 +292,7 @@ class JudgeLayer:
             p.save()
             p.setOpacity(idle_alpha)
             p.setPen(Qt.NoPen)
-            p.setBrush(QBrush(fill))
+            p.setBrush(paint_brush(js.idle_color, path.boundingRect(), t_ms, tint=tint, amount=k))
             p.drawPath(path)
             ow_scale = max(0.0, float(getattr(js, "dia_outline_w", 0.17)))
             ow_alpha = max(0.0, min(1.0, float(getattr(js, "dia_outline_alpha", 1.0))))
@@ -297,7 +300,7 @@ class JudgeLayer:
                 oc = str(getattr(js, "dia_outline_color", "") or "")
                 if not oc:
                     oc = st.outline if st is not None else "#141a20"
-                pen = QPen(qc(oc, ow_alpha), max(0.9, rr * ow_scale))
+                pen = QPen(paint_brush(oc, path.boundingRect(), t_ms, ow_alpha), max(0.9, rr * ow_scale))
                 pen.setJoinStyle(Qt.RoundJoin)
                 p.setPen(pen)
                 p.setBrush(Qt.NoBrush)
@@ -326,5 +329,5 @@ class JudgeLayer:
         r = base_r * float(js.idle_scale)
         mpath = shape_path(jx, y, r * mini_size, "diamond")
         p.setPen(Qt.NoPen)
-        p.setBrush(QBrush(qc(str(getattr(js, "mini_color", "#ffffff")), mini_alpha)))
+        p.setBrush(paint_brush(js.mini_color, mpath.boundingRect(), t_ms, mini_alpha))
         p.drawPath(mpath)

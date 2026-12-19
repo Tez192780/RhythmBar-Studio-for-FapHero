@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QWidget
 from ..doc import Doc
 from ..i18n import tr
 from ..render import BarRenderer
+from ..rendering.colors import paint_brush
 
 
 class PreviewWidget(QWidget):
@@ -86,7 +87,8 @@ class PreviewWidget(QWidget):
         elif ex.background == "white":
             p.fillRect(r, QColor(255, 255, 255))
         elif ex.background == "color":
-            p.fillRect(r, QColor(ex.bg_color))
+            p.fillRect(r, self._checker_brush())
+            p.fillRect(r, paint_brush(ex.bg_color, r, self.t_ms))
         else:
             p.fillRect(r, self._checker_brush())
         p.save()

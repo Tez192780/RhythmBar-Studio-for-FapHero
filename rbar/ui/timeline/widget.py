@@ -9,6 +9,7 @@ from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QWidget
 from ...doc import Doc
 from ...model import Note
+from ...rendering.colors import parse_paint
 from .constants import (
     GUTTER, BPM_H, RULER_H, ROW_H, WAVE_MIN, VIDEO_H, AUDIO_WAVE_H, AUDIO_SPEC_H, BG,
 )
@@ -177,6 +178,9 @@ class TimelineWidget(
         if playing and st.follow:
             anchor = (0.45 * max(1.0, self.width() - GUTTER)) / max(1e-6, st.px_per_ms)
             st.view_t0 = self._pos_ms - anchor
+            self.update()
+            return
+        if any(parse_paint(style.color).seconds for style in self.doc.project.theme.styles.values()):
             self.update()
             return
         # 只刷新当前时间附近，省性能

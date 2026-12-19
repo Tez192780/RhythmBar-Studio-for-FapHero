@@ -7,6 +7,7 @@ from itertools import chain
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QPainter, QPainterPath, QPen, QPolygonF
 from ...i18n import tr, trf
+from ...rendering.colors import paint_brush, parse_paint
 from .constants import GUTTER, BPM_H, RULER_H, NOTE_W, PLAYHEAD, SEL, LOOP, RANGE_C
 
 
@@ -51,14 +52,13 @@ class OverlayPainting:
         c = self._pens.get(key)
         if c is None:
             st = self.doc.project.theme.style(key)
-            col = QColor(st.color)
+            col = paint_brush(st.color, QRectF(0, 0, 1, 1), self._pos_ms, object_bounds=True)
             outline = QColor("#0b0d10")
             pen = QPen(outline, 1.4)
             pen.setJoinStyle(Qt.RoundJoin)
-            bar = QColor(col)
-            bar.setAlpha(150)
+            bar = paint_brush(st.color, QRectF(0, 0, 1, 1), self._pos_ms, 150 / 255, object_bounds=True)
             sel_pen = QPen(SEL, 2.0)
-            c = (QBrush(col), pen, QBrush(bar), sel_pen, QColor(255, 255, 255, 120))
+            c = (col, pen, bar, sel_pen, QColor(255, 255, 255, 120))
             self._pens[key] = c
         return c
 
@@ -74,7 +74,8 @@ class OverlayPainting:
         if not vis:
             return
         styles = self.doc.project.theme.styles
-        sig = tuple((k, s.color, s.outline) for k, s in styles.items())
+        sig = tuple((k, s.color, s.outline, self._pos_ms if parse_paint(s.color).seconds else 0)
+                    for k, s in styles.items())
         if sig != self._pens_sig:
             self._pens.clear()
             self._pens_sig = sig

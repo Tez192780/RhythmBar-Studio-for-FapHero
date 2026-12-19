@@ -130,7 +130,7 @@ class ChartPanel(QWidget):
         self.cb_bg.addItem("自定义", "color")
         self.cb_bg.currentIndexChanged.connect(self._apply_render)
         self.btn_bg = ColorButton("#000000")
-        self.btn_bg.colorChanged.connect(self._apply_render)
+        self.btn_bg.colorChanged.connect(self._set_background_color)
         f3.addRow("背景", _row(self.cb_bg, self.btn_bg))
 
         # 判定点之后的速度：参考视频里命中后音符会「嗖」地飞走
@@ -347,6 +347,12 @@ class ChartPanel(QWidget):
         self.doc.touch("条带尺寸", "size")
         self.changed.emit()
         self.renderChanged.emit()
+
+    def _set_background_color(self) -> None:
+        if self.cb_bg.currentData() == "color":
+            self._apply_render()
+        else:
+            self.cb_bg.setCurrentIndex(self.cb_bg.findData("color"))
 
     def _apply_render(self, *_) -> None:
         if self._loading:

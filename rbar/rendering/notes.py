@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QBrush, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QPainter, QPainterPath, QPen
 from ..model import Note
 from ..theme import GhostStyle, JudgeStyle, NoteStyle
-from .primitives import qc, mix, WHITE, shape_path
+from .colors import paint_brush
+from .primitives import WHITE, shape_path
 
 
 class NoteLayer:
@@ -201,11 +202,10 @@ class NoteLayer:
         rect = QRectF(lo, y - thick * 0.5, max(thick, hi - lo), thick)
         path = QPainterPath()
         path.addRoundedRect(rect, thick * 0.5, thick * 0.5)
-        col = qc(st.color, 0.55)
         p.setPen(Qt.NoPen)
-        p.setBrush(QBrush(col))
+        p.setBrush(paint_brush(st.color, rect, t_ms, 0.55))
         p.drawPath(path)
-        pen = QPen(qc(st.outline, 0.75))
+        pen = QPen(paint_brush(st.outline, rect, t_ms, 0.75), 1.0)
         pen.setWidthF(max(1.0, st.outline_w * r * 1.6))
         p.setPen(pen)
         p.setBrush(Qt.NoBrush)
@@ -242,26 +242,22 @@ class NoteLayer:
                 p.restore()
             return
         path = shape_path(x, y, rr, st.shape)
-        fill = qc(st.color, alpha)
-        if brighten > 0:
-            fill = mix(fill, WHITE, brighten)
-            fill.setAlphaF(alpha)
+        bounds = path.boundingRect()
+        fill = paint_brush(st.color, bounds, self.frame_ms, alpha, WHITE, brighten)
         if st.glow > 0:
             for i in range(3, 0, -1):
                 gw = st.outline_w * rr * 2.0 + i * rr * 0.45 * float(st.glow)
-                pen = QPen(qc(st.color, alpha * 0.20 * float(st.glow) / i))
-                pen.setWidthF(gw)
+                pen = QPen(paint_brush(st.color, bounds, self.frame_ms, alpha * 0.20 * float(st.glow) / i), gw)
                 pen.setJoinStyle(Qt.RoundJoin)
                 p.setPen(pen)
                 p.setBrush(Qt.NoBrush)
                 p.drawPath(path)
         p.setPen(Qt.NoPen)
-        p.setBrush(QBrush(fill))
+        p.setBrush(fill)
         p.drawPath(path)
         ow = float(st.outline_w) * rr * 2.0
         if ow > 0.05:
-            pen = QPen(qc(st.outline, min(1.0, alpha)))
-            pen.setWidthF(ow)
+            pen = QPen(paint_brush(st.outline, bounds, self.frame_ms, alpha), ow)
             pen.setJoinStyle(Qt.RoundJoin)
             p.setPen(pen)
             p.setBrush(Qt.NoBrush)

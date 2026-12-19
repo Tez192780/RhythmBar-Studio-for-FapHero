@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QFont, QFontMetricsF, QPainter, QPainterPath, QPen
-from .primitives import qc
+from PySide6.QtGui import QFont, QFontMetricsF, QPainter, QPainterPath, QPen
+from .colors import paint_brush
 
 
 class OverlayLayer:
@@ -149,7 +149,7 @@ class OverlayLayer:
             else:
                 path.addRect(fill)
             p.setPen(Qt.NoPen)
-            p.setBrush(QBrush(qc(str(getattr(rs, "progress_fill", "#5ad1ff")))))
+            p.setBrush(paint_brush(rs.progress_fill, fill, t_ms))
             p.drawPath(path)
         # 边框
         border_w = max(0.0, float(getattr(rs, "progress_border_w", 0.06)) * bh)
@@ -159,9 +159,7 @@ class OverlayLayer:
                 outline.addRoundedRect(rect, radius, radius)
             else:
                 outline.addRect(rect)
-            pen = QPen(qc(str(getattr(rs, "progress_border_color", "#ffffff")),
-                          max(0.0, min(1.0, float(getattr(rs, "progress_border_alpha", 0.8))))),
-                       border_w)
+            pen = QPen(paint_brush(rs.progress_border_color, rect, t_ms, rs.progress_border_alpha), border_w)
             p.setPen(pen)
             p.setBrush(Qt.NoBrush)
             p.drawPath(outline)
@@ -175,8 +173,8 @@ class OverlayLayer:
             rect, flags = self._text_rect(str(getattr(rs, "watermark_pos", "bottom_left")),
                                           w, h, size)
             p.setFont(self._corner_font(size, bold=False))
-            p.setPen(qc(str(getattr(rs, "watermark_color", "#ffffff")),
-                        max(0.0, min(1.0, float(getattr(rs, "watermark_alpha", 0.55))))))
+            bounds = p.boundingRect(rect, flags, text)
+            p.setPen(QPen(paint_brush(rs.watermark_color, bounds, t_ms, rs.watermark_alpha), 1.0))
             p.drawText(rect, flags, text)
         info = None
         if getattr(rs, "beat_counter", False):
@@ -185,8 +183,6 @@ class OverlayLayer:
             size = max(1.0, float(getattr(rs, "beat_counter_size", 0.14)) * self.content_h(h))
             font = self._corner_font(size, bold=True)
             p.setFont(font)
-            p.setPen(qc(str(getattr(rs, "beat_counter_color", "#ffffff") or "#ffffff"),
-                        max(0.0, min(1.0, float(getattr(rs, "beat_counter_alpha", 0.92))))))
             fx = float(getattr(rs, "beat_counter_x", 0.94))
             fy = float(getattr(rs, "beat_counter_y", 0.90))
             cx = w * max(0.0, min(1.0, fx))
@@ -196,5 +192,7 @@ class OverlayLayer:
             tw = fm.horizontalAdvance(body)
             x0 = cx - tw if fx >= 0.5 else cx
             baseline = cy + (fm.ascent() - fm.descent()) * 0.5
+            bounds = QRectF(x0, baseline - fm.ascent(), tw, fm.height())
+            p.setPen(QPen(paint_brush(rs.beat_counter_color, bounds, t_ms, rs.beat_counter_alpha), 1.0))
             p.drawText(QPointF(x0, baseline), body)
         self._draw_progress(p, w, h, t_ms, info)

@@ -271,7 +271,7 @@ class StylePanel(QWidget):
         self.sl_db_shakedur.setToolTip("B：抖动持续多久（从命中开始衰减到 0）")
         self.btn_dboutline = ColorButton(str(getattr(js, "db_outline_color", "") or "#141a20"))
         self.btn_dboutline.setToolTip("哑铃与胶囊的描边颜色")
-        self.btn_dboutline.colorChanged.connect(self._apply)
+        self.btn_dboutline.colorChanged.connect(self._apply_db_outline)
         self.chk_dboutline_auto = QCheckBox("描边跟随音符色")
         self.chk_dboutline_auto.setToolTip("勾选时描边用各音符类型自己的描边色，忽略上面的颜色")
         self.chk_dboutline_auto.setChecked(not str(getattr(js, "db_outline_color", "") or ""))
@@ -423,6 +423,8 @@ class StylePanel(QWidget):
         self.cb_gshape.currentIndexChanged.connect(self._apply)
         self.btn_gcolor = ColorButton(gs.color)
         self.btn_gcolor.colorChanged.connect(self._apply)
+        self.btn_goutline = ColorButton(gs.outline)
+        self.btn_goutline.colorChanged.connect(self._apply)
         self.sl_galpha = FloatSlider(0.0, 1.0, gs.alpha, 0.01, 2)
         self.sl_galpha.valueChanged.connect(self._apply)
         self.sl_gsize = FloatSlider(0.2, 1.5, gs.size, 0.01, 2)
@@ -446,6 +448,7 @@ class StylePanel(QWidget):
         f3.addRow("延迟", self.sl_gdelay)
         f3.addRow("过渡时长", self.sl_gmorph)
         f3.addRow("消失时长", self.sl_gfade)
+        f3.addRow("描边色", self.btn_goutline)
         f3.addRow("描边宽度", self.sl_goow)
         root.addWidget(box3)
         root.addStretch(1)
@@ -575,6 +578,7 @@ class StylePanel(QWidget):
         i = self.cb_gshape.findData(gs.shape)
         self.cb_gshape.setCurrentIndex(max(0, i))
         self.btn_gcolor.setColor(gs.color)
+        self.btn_goutline.setColor(gs.outline)
         self.sl_galpha.setValue(gs.alpha)
         self.sl_gsize.setValue(gs.size)
         self.sl_gdelay.setValue(gs.delay_ms)
@@ -791,6 +795,12 @@ class StylePanel(QWidget):
         if box_db is not None:
             box_db.setVisible(show_all or not is_diamond)
 
+    def _apply_db_outline(self) -> None:
+        if self.chk_dboutline_auto.isChecked():
+            self.chk_dboutline_auto.setChecked(False)
+        else:
+            self._apply()
+
     def _sync_cap_split(self) -> None:
         """勾了「分模式设置胶囊膨胀」才允许单独调 A/B/C 的膨胀倍率。"""
         on = self.chk_db_capsplit.isChecked()
@@ -910,6 +920,7 @@ class StylePanel(QWidget):
         gs.outline_w = self.sl_goow.value()
         gs.shape = self.cb_gshape.currentData()
         gs.color = self.btn_gcolor.color()
+        gs.outline = self.btn_goutline.color()
         gs.alpha = self.sl_galpha.value()
         gs.size = self.sl_gsize.value()
         gs.delay_ms = self.sl_gdelay.value()

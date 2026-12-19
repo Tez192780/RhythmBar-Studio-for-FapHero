@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import math
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPainterPath, QPen, QImage
+from PySide6.QtGui import QLinearGradient, QPainter, QPainterPath, QPen, QImage
 from ..theme import PlateStyle
+from .colors import parse_paint, paint_brush
 from .primitives import qc, mix, WHITE, BLACK
 
 
@@ -67,9 +68,10 @@ class BackgroundLayer:
             spans.append((cur, w))
         if not spans:
             return
+        bounds = QRectF(0, y - lw * 0.5 - ow, w, lw + 2 * ow)
         if ow > 0.05:
             # 描边画成「线宽 + 两侧各 ow」，否则会被主线完全盖住
-            pen = QPen(qc(str(getattr(ax, "outline_color", "#141a20")),
+            pen = QPen(paint_brush(ax.outline_color, bounds, self.frame_ms,
                           max(0.0, min(1.0, float(getattr(ax, "outline_alpha", 0.6)))) * k),
                        lw + ow * 2.0)
             p.setPen(pen)
@@ -79,7 +81,7 @@ class BackgroundLayer:
                     p.drawLine(QPointF(x0, y), QPointF(x1, y))
         if lw <= 0.05:
             return
-        pen = QPen(qc(str(getattr(ax, "color", "#ffffff")),
+        pen = QPen(paint_brush(ax.color, bounds, self.frame_ms,
                       max(0.0, min(1.0, float(getattr(ax, "alpha", 0.2)))) * k), lw)
         p.setPen(pen)
         p.setBrush(Qt.NoBrush)
@@ -89,9 +91,10 @@ class BackgroundLayer:
 
     # ----------------------------------------------------------------- 底板
     def _plate_pixmap(self, w: float, h: float, dpr: float):
-        """底板与时间无关 —— 缓存成位图，每帧只做一次贴图（导出也快很多）。"""
+        """静态底板可跨帧复用，动态底板按播放位置失效。"""
         pl: PlateStyle = self.th.plate
         key = (
+            self.frame_ms if parse_paint(pl.color).seconds else None,
             round(w, 3), round(h, 3), round(dpr, 3), pl.mode, pl.color, round(pl.alpha, 4),
             round(pl.top_light, 4), round(pl.bottom_shade, 4), round(pl.radius, 4),
             round(pl.margin, 4), round(pl.edge_line, 4), round(pl.shadow, 4),
@@ -106,7 +109,6 @@ class BackgroundLayer:
         pm.fill(Qt.transparent)
         p = QPainter(pm)
         p.setRenderHint(QPainter.Antialiasing, True)
-        p.scale(dpr, dpr)
         self._paint_plate(p, w, h)
         p.end()
         self._plate_key, self._plate_pm = key, pm
@@ -127,15 +129,23 @@ class BackgroundLayer:
         path = QPainterPath()
         path.addRoundedRect(rect, r, r)
 
-        base = QColor(pl.color)
         a = max(0.0, min(1.0, float(pl.alpha)))
+        fill = paint_brush(pl.color, rect, self.frame_ms, a)
         g = QLinearGradient(0.0, rect.top(), 0.0, rect.bottom())
-        g.setColorAt(0.0, qc(mix(base, WHITE, max(0.0, pl.top_light)), a))
-        g.setColorAt(0.45, qc(base, a))
-        g.setColorAt(1.0, qc(mix(base, BLACK, max(0.0, pl.bottom_shade)), a))
-        p.setPen(Qt.NoPen)
-        p.setBrush(QBrush(g))
-        p.drawPath(path)
+        if fill.gradient() is None:
+            base = fill.color()
+            g.setColorAt(0.0, qc(mix(base, WHITE, pl.top_light), base.alphaF()))
+            g.setColorAt(0.45, base)
+            g.setColorAt(1.0, qc(mix(base, BLACK, pl.bottom_shade), base.alphaF()))
+            p.fillPath(path, g)
+        else:
+            p.fillPath(path, fill)
+            g.setColorAt(0.0, qc(WHITE, pl.top_light))
+            g.setColorAt(0.45, qc(WHITE, 0))
+            g.setColorAt(1.0, qc(BLACK, pl.bottom_shade))
+            p.setCompositionMode(QPainter.CompositionMode_SourceAtop)
+            p.fillPath(path, g)
+            p.setCompositionMode(QPainter.CompositionMode_SourceOver)
 
         if pl.edge_line > 0:
             pen = QPen(qc(WHITE, pl.edge_line * 0.9))

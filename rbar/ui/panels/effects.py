@@ -71,7 +71,7 @@ class EffectPanel(QWidget):
         add = QHBoxLayout()
         self.cb_kind = QComboBox()
         for key, label in EFFECT_KINDS.items():
-            self.cb_kind.addItem(label, key)
+            self.cb_kind.addItem(tr(label), key)
         b_add = QPushButton(tr("添加"))
         b_add.clicked.connect(self.add_spec)
         add.addWidget(self.cb_kind, 1)
@@ -186,8 +186,16 @@ class EffectPanel(QWidget):
             self.spec_box.addWidget(self._spec_widget(cue, i, spec))
 
     def _spec_widget(self, cue, i: int, spec) -> QWidget:
-        box = QGroupBox(trf("{n}. {label}", n=i + 1, label=tr(spec.label())))
+        box = QGroupBox()
+        box.setStyleSheet('QGroupBox { margin-top:0; padding-top:0; }')
         f = QFormLayout(box)
+        kind = QComboBox()
+        for key, label in EFFECT_KINDS.items():
+            kind.addItem(tr(label), key)
+        if kind.findData(spec.kind) < 0:
+            kind.addItem(spec.kind, spec.kind)
+        kind.setCurrentIndex(kind.findData(spec.kind))
+        f.addRow(trf("特效 {n}", n=i + 1), kind)
         sp_dur = QDoubleSpinBox()
         self._duration_fields.append(sp_dur)
         sp_dur.setRange(1, 20000)
@@ -204,9 +212,13 @@ class EffectPanel(QWidget):
         sp_int.valueChanged.connect(lambda v, s=spec: self._set_spec(s, "intensity", float(v)))
         sp_int.editingFinished.connect(lambda: self._end_edit("修改特效强度"))
         cb_color = ColorButton(spec.color)
+        cb_color.setEnabled(spec.kind != "shake")
+        kind.currentIndexChanged.connect(lambda: cb_color.setEnabled(kind.currentData() != "shake"))
+        kind.currentIndexChanged.connect(lambda: self._change_kind(spec, kind.currentData()))
         cb_color.colorChanged.connect(
             lambda c, s=spec: self._set_spec(s, "color", str(c), one_shot=True))
         b_del = QPushButton(tr("移除"))
+        b_del.setEnabled(len(cue.specs) > 1)
         b_del.clicked.connect(lambda *_, s=spec: self.remove_spec(s))
         f.addRow(tr("时长"), sp_dur)
         f.addRow(tr("强度"), sp_int)
@@ -237,6 +249,17 @@ class EffectPanel(QWidget):
         self._begin_edit("编辑特效")
         setattr(spec, attr, value)
         self._live()
+
+    def _change_kind(self, spec, kind: str) -> None:
+        cue = self._cue()
+        if self._loading or not cue or spec not in cue.specs or kind == spec.kind:
+            return
+        self.finish_edit()
+        before = self.doc.effect_snapshot()
+        spec.kind = kind
+        self._spec_sig = self._spec_sig_now()
+        self.doc.commit_external("修改特效类型", before)
+        self.changed.emit()
 
     def add_spec(self) -> None:
         cue = self._cue()

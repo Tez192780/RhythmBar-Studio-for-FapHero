@@ -22,6 +22,7 @@ class BarRenderer(
 
     def __init__(self, project: Project):
         self.p = project
+        self.frame_ms = 0.0
         self._stat_source = None
         self._stat_order = []
         self._plate_key: tuple | None = None
@@ -77,6 +78,7 @@ class BarRenderer(
     # --------------------------------------------------------------- 主入口
     def render(self, p: QPainter, w: float, h: float, t_ms: float, *,
                solid_bg: QColor | None = None, clear: bool = True) -> None:
+        self.frame_ms = t_ms
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setRenderHint(QPainter.SmoothPixmapTransform, True)
         p.setRenderHint(QPainter.TextAntialiasing, True)

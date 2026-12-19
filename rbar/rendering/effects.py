@@ -5,8 +5,9 @@ from __future__ import annotations
 import math
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
-    QBrush, QColor, QGradient, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF, QRadialGradient,
+    QBrush, QColor, QGradient, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF, QRadialGradient,
 )
+from .colors import paint_brush, parse_paint
 from .primitives import WHITE, mix, qc
 
 
@@ -52,17 +53,41 @@ class EffectLayer:
                 continue
             limit = 3.0 if kind == "burst" else 2.0
             strength = max(0.0, min(limit, float(getattr(spec, "intensity", 1.0))))
-            color = qc(str(getattr(spec, "color", "#ffffff") or "#ffffff"))
+            if kind == "shake" or strength <= 0:
+                continue
+            value = spec.color or "#ffffff"
+            bounds = QRectF(0, 0, w, h)
             if kind == "flash":
                 a = min(1.0, u * 14.0) * (1.0 - u) ** 1.4 * 0.85 * strength
                 if a > 0.003:
-                    p.fillRect(QRectF(0, 0, w, h), qc(color.name(), min(1.0, a)))
-            elif kind == "burst":
-                self._draw_burst(p, w, h, jx, u, strength, color)
-            elif kind == "glow":
-                self._draw_glow(p, w, h, jx, u, strength, color)
-            elif kind == "stripe":
-                self._draw_stripe(p, w, h, u, strength, color)
+                    p.fillRect(bounds, paint_brush(value, bounds, t_ms, a))
+                continue
+            paint = parse_paint(value)
+            if paint.kind == 'solid':
+                color = paint.sample(0, t_ms)
+                p.save()
+                p.setOpacity(p.opacity() * color.alphaF())
+                self._paint_effect(p, kind, w, h, jx, u, strength, color)
+                p.restore()
+            else:
+                # Preserve the original falloff, then color only the effect's own pixels.
+                mask = QImage(math.ceil(w), math.ceil(h), QImage.Format_ARGB32_Premultiplied)
+                mask.fill(Qt.transparent)
+                with QPainter(mask) as layer:
+                    layer.setRenderHint(QPainter.Antialiasing)
+                    self._paint_effect(layer, kind, w, h, jx, u, strength, WHITE)
+                    layer.setCompositionMode(QPainter.CompositionMode_SourceIn)
+                    layer.fillRect(bounds, paint_brush(value, bounds, t_ms))
+                p.drawImage(QPointF(0, 0), mask)
+
+    def _paint_effect(self, p: QPainter, kind: str, w: float, h: float, jx: float,
+                      u: float, strength: float, color: QColor) -> None:
+        if kind == "burst":
+            self._draw_burst(p, w, h, jx, u, strength, color)
+        elif kind == "glow":
+            self._draw_glow(p, w, h, jx, u, strength, color)
+        elif kind == "stripe":
+            self._draw_stripe(p, w, h, u, strength, color)
 
     def _draw_burst(self, p: QPainter, w: float, h: float, jx: float,
                     u: float, strength: float, color: QColor) -> None:

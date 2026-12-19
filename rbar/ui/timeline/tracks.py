@@ -7,6 +7,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QPainter, QPen, QPolygonF
 from ...i18n import tr
+from ...rendering.colors import sample_color
 from .constants import (
     GUTTER, BPM_H, RULER_H, BG_ROW, BG_ROW_ALT, BG_ROW_ACTIVE, GRID, GRID_BAR, GRID_SUB, WAVE,
     WAVE_EDGE, RULER_BG, RULER_FG, BPM_BG, fmt_time,
@@ -165,7 +166,7 @@ class TrackPainting:
                        BG_ROW_ACTIVE if active else (BG_ROW if i % 2 == 0 else BG_ROW_ALT))
             st = self.doc.project.theme.style(key)
             if rx0 <= 3:                        # 左侧类型色条只在全量时画
-                p.fillRect(QRectF(0, y, 3, rh), QColor(st.color))
+                p.fillRect(QRectF(0, y, 3, rh), sample_color(st.color))
             p.setPen(QPen(QColor("#2b3037")))
             p.drawLine(QPointF(rx0, y + rh), QPointF(rx1, y + rh))
         bottom = top + len(rows) * rh
@@ -394,7 +395,7 @@ class TrackPainting:
             if active:
                 p.fillRect(QRectF(0, y, GUTTER - 1, rh), QColor("#2a3038"))
             p.setPen(Qt.NoPen)
-            p.setBrush(QBrush(QColor(st.color)))
+            p.setBrush(QBrush(sample_color(st.color)))
             p.drawRoundedRect(QRectF(8, y + rh * 0.5 - 6, 12, 12), 2.5, 2.5)
             p.setPen(QColor("#e6edf3") if active else QColor("#9aa4af"))
             p.drawText(QRectF(26, y, GUTTER - 30, rh), Qt.AlignVCenter | Qt.AlignLeft,

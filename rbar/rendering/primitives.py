@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtGui import QColor, QPainterPath, QPolygonF
 
 
 # --------------------------------------------------------------------- 小工具
+@lru_cache(maxsize=512)
+def _base_color(value: str) -> QColor:
+    return QColor(value)
+
+
 def qc(value, alpha: float | None = None) -> QColor:
     """字符串颜色带缓存。
 
@@ -15,22 +21,10 @@ def qc(value, alpha: float | None = None) -> QColor:
     结果同一颜色后续再取时带着 0 alpha，画面上就是「只有描边的空心图形」
     （判定菱形空心就是这么来的）。所以每次都拷贝一份再改 alpha。
     """
-    if isinstance(value, str):
-        base = _COLOR_CACHE.get(value)
-        if base is None:
-            base = QColor(value)
-            _COLOR_CACHE[value] = base
-    elif isinstance(value, QColor):
-        base = value
-    else:
-        base = QColor(value)
-    c = QColor(base)
+    c = QColor(_base_color(value) if isinstance(value, str) else value)
     if alpha is not None:
         c.setAlphaF(max(0.0, min(1.0, alpha)))
     return c
-
-
-_COLOR_CACHE: dict[str, QColor] = {}
 
 
 def mix(a: QColor, b: QColor, k: float) -> QColor:

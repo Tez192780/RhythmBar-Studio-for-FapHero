@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import os
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QColorDialog, QDoubleSpinBox, QFrame, QHBoxLayout, QPushButton, QScrollArea, QSlider,
+    QDoubleSpinBox, QFrame, QHBoxLayout, QScrollArea, QSlider,
     QWidget,
 )
 from ..i18n import tr
+from .color_picker import ColorButton
 
 
 class FloatSlider(QWidget):
@@ -68,35 +68,6 @@ class FloatSlider(QWidget):
         self.spin.blockSignals(False)
         self.slider.blockSignals(False)
 
-class ColorButton(QPushButton):
-    colorChanged = Signal(str)
-
-    def __init__(self, color: str = "#ffffff", parent=None):
-        super().__init__(parent)
-        self._color = color
-        self.setFixedSize(QSize(58, 22))
-        self.clicked.connect(self._pick)
-        self._apply()
-
-    def _apply(self) -> None:
-        self.setStyleSheet(
-            f"QPushButton{{background:{self._color};border:1px solid #555;border-radius:3px;}}"
-            f"QPushButton:hover{{border:2px solid #8ab4f8;}}"
-        )
-        self.setToolTip(self._color)
-
-    def color(self) -> str:
-        return self._color
-
-    def setColor(self, c: str) -> None:
-        self._color = str(c)
-        self._apply()
-
-    def _pick(self) -> None:
-        c = QColorDialog.getColor(QColor(self._color), self, tr("选择颜色"))
-        if c.isValid():
-            self.setColor(c.name())
-            self.colorChanged.emit(self._color)
 
 def _skin_label(image: str) -> str:
     """把皮肤路径或 data URI 转成适合显示在标签里的短文字。"""

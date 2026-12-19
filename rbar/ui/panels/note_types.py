@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 )
 from ...doc import Doc
 from ...theme import SHAPE_LABELS, SHAPES, NoteStyle
+from ...rendering.colors import paint_brush
 from ..dialogs import choose_skin_image
 from ..widgets import FloatSlider, ColorButton, _skin_label, _row
 
@@ -146,7 +147,7 @@ class NoteTypePanel(QWidget):
                                               Qt.SmoothTransformation))
                 drawn = True
         if not drawn:
-            p.setBrush(QColor(color))
+            p.setBrush(paint_brush(color, QRectF(1, 1, 14, 14)))
             p.setPen(QColor("#0b0d10"))
             p.drawRoundedRect(1, 1, 14, 14, 3, 3)
         p.end()
