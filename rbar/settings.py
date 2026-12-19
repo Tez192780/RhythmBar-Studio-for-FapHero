@@ -9,25 +9,18 @@ import sys
 
 from PySide6.QtCore import QSettings
 
+from . import APP_NAME
 from .audio import find_ffmpeg
 from .storage import write_json
 
 ORG = "rbar"
-APP = "RhythmBarStudio"
+APP = APP_NAME
+LEGACY_APP = "RhythmBarStudio"
 CONFIG_NAME = "rbar_settings.json"
 
 
 def _config_dir() -> str:
-    """配置文件目录。
-
-    使用系统标准的用户配置目录，不随启动路径变化：
-      Windows  → %APPDATA%\\RhythmBarStudio\\
-      macOS    → ~/Library/Application Support/RhythmBarStudio/
-      Linux等  → ~/.config/RhythmBarStudio/
-
-    兼容：若标准目录里没有配置文件，但当前目录有旧版 rbar_settings.json，
-    则在首次读取时由调用方迁移（AppSettings._migrate_legacy_config 负责）。
-    """
+    """返回当前平台的用户配置目录，测试时可通过 RBAR_CONFIG_DIR 隔离。"""
     if os.environ.get("RBAR_CONFIG_DIR"):
         d = os.path.abspath(os.environ["RBAR_CONFIG_DIR"])
     elif sys.platform == "win32":
@@ -73,7 +66,7 @@ class AppSettings:
         # QSettings 仅用于兼容旧版长期偏好。会话值不从任何存储后端恢复。
         isolated = bool(os.environ.get("RBAR_CONFIG_DIR"))
         self._s = (QSettings(os.path.join(_config_dir(), "settings.ini"), QSettings.IniFormat)
-                   if isolated else QSettings(ORG, APP))
+                   if isolated else QSettings(ORG, LEGACY_APP))
         g = self._s.value
         self.ffmpeg: str = str(g("ffmpeg", "") or "") or find_ffmpeg()
         self.latency_ms: float = _as_float(g("latency_ms", 0.0), 0.0)
@@ -105,42 +98,27 @@ class AppSettings:
 
         self._error = None
         self.config_path = os.path.join(_config_dir(), CONFIG_NAME)
-        if not isolated:
-            self._migrate_legacy_config()
-        self._load_file()
-        if not os.path.isfile(self.config_path):
+        source = self.config_path
+        if not isolated and not os.path.isfile(source):
+            # 原产品的标准目录优先于更早版本的启动目录。旧工程可能仍引用旧目录的皮肤。
+            base = os.path.dirname(os.path.dirname(source))
+            legacy = os.path.join(base, LEGACY_APP, CONFIG_NAME)
+            source = legacy if os.path.isfile(legacy) else os.path.join(os.getcwd(), CONFIG_NAME)
+        self._load_file(source)
+        if not self._error and not os.path.isfile(self.config_path):
             self._save_file()
 
-    def _migrate_legacy_config(self) -> None:
-        """把旧版本放在启动目录里的 rbar_settings.json 迁移到标准配置目录。
-
-        只在标准目录里还没有配置文件、且当前目录有旧配置时才迁移，迁移后原文件保留
-        （不删除，避免同一份代码目录被多人/多机使用时误删他人的配置）。
-        """
-        if os.path.isfile(self.config_path):
-            return                              # 标准位置已有配置，不覆盖
-        legacy = os.path.join(os.getcwd(), CONFIG_NAME)
-        if legacy == self.config_path:
-            return                              # 两个路径相同（回退情况）
-        if not os.path.isfile(legacy):
-            return
-        try:
-            import shutil
-            shutil.copy2(legacy, self.config_path)
-        except OSError as exc:
-            logging.warning("旧设置迁移失败：%s", exc)
-
     # ------------------------------------------------------------ 配置文件
-    def _load_file(self) -> None:
+    def _load_file(self, path: str) -> None:
         try:
-            with open(self.config_path, "r", encoding="utf-8") as f:
+            with open(path, "r", encoding="utf-8") as f:
                 d = json.load(f)
             if not isinstance(d, dict):
                 raise ValueError("设置文件应为 JSON 对象")
         except FileNotFoundError:
             return
         except (OSError, ValueError, TypeError) as exc:
-            self._report_error(exc)
+            self._report_error(exc, path)
             return
         if "ffmpeg" in d:
             self.ffmpeg = str(d.get("ffmpeg") or "")
@@ -182,7 +160,7 @@ class AppSettings:
 
     def _save_file(self) -> bool:
         data = {
-            "_comment": "节奏条工作室长期偏好。试听、预览与工程参数不会写入此文件。",
+            "_comment": "BeatBar-Studio 长期偏好。试听、预览与工程参数不会写入此文件。",
             "ffmpeg": self.ffmpeg,
             "latency_ms": self.latency_ms,
             "tap_min_ms": self.tap_min_ms,
@@ -206,8 +184,8 @@ class AppSettings:
             return False
         return True
 
-    def _report_error(self, exc) -> None:
-        self._error = f"{self.config_path}: {exc}"
+    def _report_error(self, exc, path: str | None = None) -> None:
+        self._error = f"{path or self.config_path}: {exc}"
         logging.warning("设置读写失败：%s", self._error)
 
     def take_error(self) -> str | None:

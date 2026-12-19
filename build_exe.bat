@@ -24,9 +24,9 @@ echo.
 if errorlevel 1 goto :failed
 "%PYEXE%" -X utf8 -m PyInstaller --noconfirm --clean package.spec
 if errorlevel 1 goto :failed
-if not exist "dist\节奏条工作室\节奏条工作室.exe" goto :failed
+if not exist "dist\BeatBar-Studio\BeatBar-Studio.exe" goto :failed
 echo.
-echo 完成后在 dist\节奏条工作室\ 里。ffmpeg.exe 需要另外准备（放同目录或加进 PATH）。
+echo 完成后在 dist\BeatBar-Studio\ 里。ffmpeg.exe 需要另外准备（放同目录或加进 PATH）。
 if not defined CI pause
 
 exit /b 0

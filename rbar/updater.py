@@ -21,12 +21,14 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
-REPO = "Tez192780/RhythmBar-Studio-for-FapHero"
+from . import APP_NAME
+
+REPO = f"Tez192780/{APP_NAME}"
 API_LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
 API_TAG = f"https://api.github.com/repos/{REPO}/releases/tags/{{tag}}"
 ATOM = f"https://github.com/{REPO}/releases.atom"
 PAGE = f"https://github.com/{REPO}/releases"
-UA = "RhythmBar-Studio-Updater"
+UA = f"{APP_NAME}-Updater"
 
 _PRERELEASE_RE = re.compile(r"(?i)(?:alpha|beta|rc|preview|pre|dev)\d*$")
 

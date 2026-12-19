@@ -1,4 +1,4 @@
-name: Verify RhythmBar Studio
+name: Verify BeatBar-Studio
 on:
   pull_request:
     branches: [main]

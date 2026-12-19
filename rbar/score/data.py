@@ -55,7 +55,7 @@ def load_csv(path):
 
 
 def load_rbarproj(path):
-    """读取节奏条工作室工程，返回音符时间（秒）与总时长。"""
+    """读取 BeatBar-Studio 工程，返回音符时间（秒）与总时长。"""
     with io.open(path, encoding="utf-8") as f:
         d = json.load(f)
     notes = d.get("chart", {}).get("notes", [])

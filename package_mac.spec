@@ -6,9 +6,6 @@
   * 排除列表与 Windows 版一致（QML/Quick/Pdf/WebEngine 等在 Mac 上同样用不到）；
   * 不用 UPX：UPX 压缩的 .so / framework 在 macOS 上容易崩，还会破坏代码签名，
     而体积收益很小，Mac 版直接放弃 UPX；
-  * 可执行文件和 .app 用 ASCII 名「RhythmBarStudio」——中文名在 zip / codesign /
-    更新器资产匹配里都容易出问题，Finder 里显示的名字交给 CFBundleDisplayName
-    设成「节奏条工作室」；
   * 图标用 build/mac_icon.icns（build_app.sh 用系统自带 sips/iconutil 从
     assets/icon_256.png 生成；没有的话也能正常打包，只是没有图标）；
   * 代码签名在 build_app.sh 里做 ad-hoc 签名（免 Apple 开发者账号）。
@@ -21,7 +18,7 @@ import sys
 ROOT = os.path.dirname(os.path.abspath(SPEC))
 sys.path.insert(0, ROOT)
 
-from rbar import __version__  # noqa: E402  版本号跟着代码走（rbar/__init__.py）
+from rbar import APP_NAME, __version__  # noqa: E402  版本号跟着代码走（rbar/__init__.py）
 
 common = runpy.run_path(os.path.join(ROOT, "devtools", "package_common.py"))
 
@@ -41,7 +38,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="RhythmBarStudio",
+    name=APP_NAME,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -60,16 +57,16 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name="RhythmBarStudio",
+    name=APP_NAME,
 )
 app = BUNDLE(
     coll,
-    name="RhythmBarStudio.app",
+    name=f"{APP_NAME}.app",
     icon=ICON,
-    bundle_identifier="studio.rhythmbar.app",
+    bundle_identifier="studio.beatbar.app",
     info_plist={
-        "CFBundleDisplayName": "节奏条工作室",
-        "CFBundleName": "RhythmBarStudio",
+        "CFBundleDisplayName": APP_NAME,
+        "CFBundleName": APP_NAME,
         "CFBundleShortVersionString": __version__,
         "CFBundleVersion": __version__,
         "NSHighResolutionCapable": True,

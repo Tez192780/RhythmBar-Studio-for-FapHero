@@ -37,7 +37,7 @@ class UpdateTest(unittest.TestCase):
             self.assertEqual(updater.fetch_latest()['tag'], 'v2.0')
 
     def test_platform_and_architecture(self):
-        files = [{'name': f'RhythmBar-Studio-v1.3-{s}'} for s in (
+        files = [{'name': f'BeatBar-Studio-v1.4-{s}'} for s in (
             'win64.zip', 'macOS-universal.zip', 'macOS-x86_64.zip', 'macOS-arm64.zip', 'macOS-arm64.zip.sha256')]
         for system, cpu, expected in [('Darwin', 'arm64', 3), ('Darwin', 'x86_64', 2), ('Windows', 'AMD64', 0)]:
             with patch('platform.system', return_value=system), patch('platform.machine', return_value=cpu):

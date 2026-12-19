@@ -1,4 +1,4 @@
-"""节奏条工作室 启动入口：python main.py [工程或音频文件]"""
+"""BeatBar-Studio 启动入口：python main.py [工程或音频文件]"""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
 def _setup_crash_log() -> None:
-    """pythonw 启动时没有 stderr：把异常/崩溃写到 %TEMP%\\rhythmbar.log。
+    """pythonw 启动时没有 stderr：把异常/崩溃写到 %TEMP%\\beatbar-studio.log。
 
     Start.bat 一直是这么注释的，但之前没有实现；用户双击启动后如果缺 DLL、
     缺依赖或 Qt 崩溃，完全没有任何线索。
@@ -25,7 +25,7 @@ def _setup_crash_log() -> None:
         import time
         import traceback
 
-        path = os.path.join(tempfile.gettempdir(), "rhythmbar.log")
+        path = os.path.join(tempfile.gettempdir(), "beatbar-studio.log")
         # 日志轮转：超过 2 MB 就滚一份，避免长期使用无限增大
         try:
             if os.path.isfile(path) and os.path.getsize(path) > 2 * 1024 * 1024:

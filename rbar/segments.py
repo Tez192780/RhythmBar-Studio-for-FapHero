@@ -49,7 +49,7 @@ def load(theme: Theme, path: str) -> int:
     if not isinstance(d, dict):
         raise ValueError("不是有效的分段配置文件")
     if d.get("app") not in (FORMAT, None):
-        raise ValueError("不是节奏条工作室的分段配置文件")
+        raise ValueError("不是 BeatBar-Studio 的分段配置文件")
     segments = [JudgeSegment.from_dict(x) for x in (d.get("segments") or [])]
     segments.sort(key=lambda s: float(s.start_ms))
     fade = FadeSettings.from_dict(d.get("fade", {}) or {})

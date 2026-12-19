@@ -10,7 +10,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QIcon, QPalette
 from PySide6.QtWidgets import QApplication
 
-from . import APP_NAME, APP_NAME_EN
+from . import APP_NAME
 from . import i18n
 from .settings import AppSettings
 
@@ -95,7 +95,7 @@ def tune_gc() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(argv if argv is not None else sys.argv)
-    QApplication.setApplicationName(APP_NAME_EN)
+    QApplication.setApplicationName(APP_NAME)
     QApplication.setOrganizationName("rbar")
     app = QApplication(argv)
     app.setStyle("Fusion")

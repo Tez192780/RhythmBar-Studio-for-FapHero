@@ -58,7 +58,7 @@ def compare(baseline: Path, temp: Path) -> None:
     results = []
     for index, root in enumerate(roots):
         if not (root / 'main.py').is_file() or not (root / 'rbar' / '__init__.py').is_file():
-            raise SystemExit(f'Not a RhythmBar Studio checkout: {root}')
+            raise SystemExit(f'Not a BeatBar-Studio checkout: {root}')
         env = dict(os.environ, QT_QPA_PLATFORM='offscreen', QT_LOGGING_RULES='qt.multimedia.*=false',
                    RBAR_SELFTEST_MS='900', RBAR_CONFIG_DIR=str(temp / f'config{index}'),
                    HOME=str(temp), USERPROFILE=str(temp), APPDATA=str(temp))

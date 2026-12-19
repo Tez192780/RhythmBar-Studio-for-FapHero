@@ -24,7 +24,7 @@ T = {
         "result": "评分结果",
         "tip": "支持 .csv 分段表 与 .rbarproj 工程文件；BPM 只对带 per8 列的 CSV 有用。",
         "help_per8": "per8：每 8 个节拍里有几个 Beat（例如 13）",
-        "help_proj": ".rbarproj 是 RhythmBar-Studio-for-FapHero 的工程文件",
+        "help_proj": ".rbarproj 是 BeatBar-Studio 的工程文件",
 
         "err_no_file": "请先选择文件。",
         "err_parse": "解析失败",
@@ -104,7 +104,7 @@ T = {
         "result": "Results",
         "tip": "Accepts .csv segment tables and .rbarproj projects. BPM only affects CSVs with a per8 column.",
         "help_per8": "per8: how many beats fall inside each 8-beat phrase (e.g. 13)",
-        "help_proj": ".rbarproj is a project file from RhythmBar-Studio-for-FapHero",
+        "help_proj": ".rbarproj is a project file from BeatBar-Studio",
 
         "err_no_file": "Please choose files first.",
         "err_parse": "Failed to parse",
@@ -183,7 +183,7 @@ T = {
         "result": "採点結果",
         "tip": ".csv の区間表と .rbarproj に対応。BPM は per8 列のある CSV でのみ有効です。",
         "help_per8": "per8：8拍の中にいくつ Beat があるか（例：13）",
-        "help_proj": ".rbarproj は RhythmBar-Studio-for-FapHero のプロジェクトファイルです",
+        "help_proj": ".rbarproj は BeatBar-Studio のプロジェクトファイルです",
 
         "err_no_file": "先にファイルを選択してください。",
         "err_parse": "解析に失敗しました",

@@ -12,6 +12,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from rbar import APP_NAME
 from rbar.demo import make_demo_project
 
 
@@ -24,7 +25,7 @@ def launch(binary: Path, folder: Path, project: Path | None = None):
     if project:
         args.append(str(project))
     result = subprocess.run(args, cwd=folder, env=env, capture_output=True, timeout=90)
-    log = folder / 'rhythmbar.log'
+    log = folder / 'beatbar-studio.log'
     report = result.stderr.decode('utf8', 'replace')
     if log.exists():
         report += log.read_text('utf8', errors='replace')
@@ -36,7 +37,7 @@ def launch(binary: Path, folder: Path, project: Path | None = None):
 
 def verify(binary: Path):
     if binary.suffix == '.app':
-        binary = binary / 'Contents' / 'MacOS' / 'RhythmBarStudio'
+        binary = binary / 'Contents' / 'MacOS' / APP_NAME
     if not binary.is_file():
         raise FileNotFoundError(binary)
     probe = shutil.which('ffprobe')
@@ -64,6 +65,6 @@ def verify(binary: Path):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    default = ('RhythmBarStudio.app' if sys.platform == 'darwin' else '节奏条工作室/节奏条工作室.exe')
+    default = (f'{APP_NAME}.app' if sys.platform == 'darwin' else f'{APP_NAME}/{APP_NAME}.exe')
     parser.add_argument('binary', nargs='?', type=Path, default=ROOT / 'dist' / default)
     verify(parser.parse_args().binary.resolve())

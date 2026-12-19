@@ -71,6 +71,25 @@ class PreferencesTest(unittest.TestCase):
         window.new_project()
         self.assertEqual(window.doc.project.to_dict(), Project().to_dict())
 
+    def test_renamed_app_imports_legacy_preferences_once(self):
+        old = self.root / 'RhythmBarStudio' / CONFIG_NAME
+        old.parent.mkdir()
+        original = json.dumps(dict(language='ja', volume=.1, shortcuts={'tap': 'P'}))
+        old.write_text(original, encoding='utf8')
+        registry = QSettings(str(self.root / 'legacy.ini'), QSettings.IniFormat)
+        with patch.dict(os.environ, RBAR_CONFIG_DIR='', APPDATA=str(self.root)), \
+                patch('rbar.settings.sys.platform', 'win32'), \
+                patch('rbar.settings.QSettings', return_value=registry):
+            prefs = AppSettings()
+            config = self.root / 'BeatBar-Studio' / CONFIG_NAME
+            self.assertEqual(Path(prefs.config_path), config)
+            self.assertEqual((prefs.language, prefs.shortcuts, prefs.volume), ('ja', {'tap': 'P'}, .85))
+            self.assertNotIn('volume', json.loads(config.read_text('utf8')))
+            prefs.language = 'en'
+            self.assertTrue(prefs.save())
+            self.assertEqual(AppSettings().language, 'en')
+            self.assertEqual(old.read_text('utf8'), original)
+
     def test_save_then_import_note_styles(self):
         w = self.window()
         project = w.doc.project

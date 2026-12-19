@@ -1,4 +1,4 @@
-# RhythmBar Studio 重构与优化计划
+# BeatBar-Studio 重构与优化计划
 
 **状态：第三阶段已合并至 `49bb8b8`；第四阶段已实施，在 PR #9 中待审阅** · 2026-12-12 · 基准版本 `1.3.0` · `main` / `f8c8d0d`
 
@@ -232,4 +232,4 @@ python -B -X utf8 devtools/benchmark.py --full
 - 更新：模拟 304、只有旧 ETag、预发布回退、附件缺失和 macOS 双架构选择；未通过真实 Release 发版验证。
 - 本机：Windows 运行 26 个脚本全部返回成功。缺少独立 BeatBarScore，两处可选对拍跳过。原版与新分支的 72 帧、7 项音频结果和演示工程 JSON 一致，均可离屏互开并退出。
 - 打包：本机 Windows EXE 冷启动、打开工程、导出与退出通过，FFprobe 读到 QTRLE、320×48、4 帧、ARGB。缺失依赖文件时两个 Windows 批处理均返回 1。
-- [首次完整 CI](https://github.com/Tez192780/RhythmBar-Studio-for-FapHero/actions/runs/48989949953)：Windows 两套依赖及 macOS 构建共 3 个任务通过，包含最低依赖、Windows EXE 和 macOS APP 产物验证。后续提交以各自的 CI 结果为准。实体声卡与长片测试仍属人工发布检查项。
+- [首次完整 CI](https://github.com/Tez192780/BeatBar-Studio/actions/runs/48989949953)：Windows 两套依赖及 macOS 构建共 3 个任务通过，包含最低依赖、Windows EXE 和 macOS APP 产物验证。后续提交以各自的 CI 结果为准。实体声卡与长片测试仍属人工发布检查项。

@@ -1,4 +1,4 @@
-# RhythmBar Studio 开发、验证与发布
+# BeatBar-Studio 开发、验证与发布
 
 下列命令从仓库根目录运行。建议使用独立虚拟环境，确保 `python`、`pip` 和 PyInstaller 来自同一解释器。运行依赖见 `requirements.txt`；构建时安装 `requirements-build.txt`，无需在用户环境中安装 PyInstaller。
 
@@ -53,6 +53,6 @@ macOS 用 `.venv/bin/python`。可传入实际的 EXE 或 `.app` 路径。该检
 - [ ] 确认该提交的 CI 结果；记录缺失的参考资源、可选对拍跳过项和人工检查结果。需要发布评分模型改动时，必须另行完成独立对拍。
 - [ ] 用旧版工程副本做打开、另存为、重新打开与自动保存恢复测试；检查相对路径、音符归属、BPM、区间、样式、特效和撤销历史。不要覆盖用户原件。
 - [ ] 在实体设备上验证声卡、延迟、循环、变速、素材切换、长片混音与导出同步。切换中、英、日三种语言，确认按钮、提示和菜单可读，输入内容未被翻译。
-- [ ] 分别验证两平台打包产物。Windows 打包整个 `dist/节奏条工作室/` 为 `RhythmBar-Studio-v<版本>-win64.zip`；macOS 使用 `RhythmBar-Studio-v<版本>-macOS-<架构>.zip`，分别检查实际支持的架构。
+- [ ] 分别验证两平台打包产物。Windows 打包整个 `dist/BeatBar-Studio/` 为 `BeatBar-Studio-v<版本>-win64.zip`；macOS 使用 `BeatBar-Studio-v<版本>-macOS-<架构>.zip`，分别检查实际支持的架构。
 - [ ] 生成 SHA-256 校验值，核对许可证、评分模块声明与 FFmpeg 外置说明。检查压缩包中没有个人工程、配置、素材或日志。
 - [ ] 在发布页草稿中核对版本与下载链接，验证旧版能发现新版、跳过和稍后提醒正常。经维护者确认后再发正式 Release，并保留上一版产物供回退。

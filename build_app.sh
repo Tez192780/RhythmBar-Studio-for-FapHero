@@ -1,7 +1,7 @@
 #!/bin/bash
 # 打包成 macOS .app（PyInstaller BUNDLE，已排除 QML/Quick/Pdf/WebEngine 等无用 Qt 模块）
 # 用法：终端里执行 ./build_app.sh（需要联网装 PyInstaller，只需一次）
-# 产物：dist/RhythmBarStudio.app 和 dist/RhythmBar-Studio-v{版本}-macOS-{架构}.zip
+# 产物：dist/BeatBar-Studio.app 和 dist/BeatBar-Studio-v{版本}-macOS-{架构}.zip
 
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -41,22 +41,22 @@ iconutil -c icns build/icon.iconset -o build/mac_icon.icns
 
 # ---- 5. ad-hoc 代码签名（免 Apple 开发者账号）----
 # 签过名的包被 Gatekeeper 拦的时候用「右键 → 打开」就能过；不签则可能报“已损坏”。
-codesign --force --deep --sign - dist/RhythmBarStudio.app
-codesign --verify --deep --strict dist/RhythmBarStudio.app
+codesign --force --deep --sign - dist/BeatBar-Studio.app
+codesign --verify --deep --strict dist/BeatBar-Studio.app
 
 # ---- 6. 打 zip（ditto 保留 .app 里的符号链接和属性，比 zip 稳）----
 VER="$(.venv/bin/python -c "from rbar import __version__; print(__version__)")"
 ARCH="$(.venv/bin/python -c 'import platform; print(platform.machine())')"
-ZIP="RhythmBar-Studio-v${VER}-macOS-${ARCH}.zip"
+ZIP="BeatBar-Studio-v${VER}-macOS-${ARCH}.zip"
 rm -f "dist/${ZIP}"
-ditto -c -k --keepParent dist/RhythmBarStudio.app "dist/${ZIP}"
+ditto -c -k --keepParent dist/BeatBar-Studio.app "dist/${ZIP}"
 
 echo
-echo "完成：dist/${ZIP}  （解压出 RhythmBarStudio.app 拖进「应用程序」即可）"
+echo "完成：dist/${ZIP}  （解压出 BeatBar-Studio.app 拖进「应用程序」即可）"
 echo
 echo "注意："
 echo "  * 只包含当前机器架构（${ARCH}）；要给 Intel Mac 用，需要在 Intel 机器上再跑一次。"
 echo "  * ffmpeg 不打包。App 会自动找 Homebrew 装的 ffmpeg（/opt/homebrew/bin 或 /usr/local/bin），"
 echo "    没装的话先 brew install ffmpeg，或在 App「设置」标签里手动指定路径。"
 echo "  * 对方下载解压后如果提示无法打开：右键 App →「打开」，或执行"
-echo "      xattr -cr /Applications/RhythmBarStudio.app"
+echo "      xattr -cr /Applications/BeatBar-Studio.app"

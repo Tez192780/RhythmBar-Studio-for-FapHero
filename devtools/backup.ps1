@@ -5,14 +5,14 @@
 #   .\devtools\backup.ps1 -Dest "$HOME\Backups" -Keep 20
 #
 # 产物（同一时间戳配对，方便整对彻底删除）：
-#   Beatbar-Maker-<时间戳>.zip     工作区源码快照，可直接解压查看/运行
-#   Beatbar-Maker-<时间戳>.bundle  git 历史，`git clone <bundle> <dir>` 可完整还原
+#   BeatBar-Studio-<时间戳>.zip     工作区源码快照，可直接解压查看/运行
+#   BeatBar-Studio-<时间戳>.bundle  git 历史，`git clone <bundle> <dir>` 可完整还原
 #
 # 设计取舍：不备份 .venv（约 730MB，可从 requirements.txt 重建）与 .git（由 bundle 覆盖）。
 
 [CmdletBinding()]
 param(
-    [string]$Dest = (Join-Path $HOME 'RhythmBar-Backups'),
+    [string]$Dest = (Join-Path $HOME 'BeatBar-Studio-Backups'),
     [ValidateRange(1, 10000)]
     [int]$Keep = 10
 )
@@ -20,7 +20,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$base = Join-Path $Dest "Beatbar-Maker-$stamp"
+$base = Join-Path $Dest "BeatBar-Studio-$stamp"
 
 New-Item -ItemType Directory -Force -Path $Dest | Out-Null
 
@@ -66,7 +66,7 @@ if ($hasGit) {
 }
 
 # ---- 3. 清理旧快照（按时间戳，成对保留 $Keep 份）
-$all = Get-ChildItem -LiteralPath $Dest -File | Where-Object { $_.Name -match '^Beatbar-Maker-\d{8}-\d{6}\.(zip|bundle)$' }
+$all = Get-ChildItem -LiteralPath $Dest -File | Where-Object { $_.Name -match '^BeatBar-Studio-\d{8}-\d{6}\.(zip|bundle)$' }
 $groups = $all | Group-Object { $_.Name.Substring(0, $_.Name.LastIndexOf('.')) } |
     Sort-Object Name -Descending
 if ($groups.Count -gt $Keep) {

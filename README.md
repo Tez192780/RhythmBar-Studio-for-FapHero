@@ -1,4 +1,4 @@
-# 节奏条工作室 · RhythmBar Studio
+# BeatBar-Studio
 
 > 核心代码由 **DeepSeek v4.1flash** 编写，**Claude Code（opus5.5-Extra）** 重构并优化了小部分内容，**Codex（gpt6.3Astra-high）** 完成了大部分重构、底层架构优化及新功能开发。
 > Core code by **DeepSeek v4.1flash**; partial refactoring and optimization by **Claude Code (opus5.5-Extra)**; most refactoring, underlying architecture improvements, and new features by **Codex (gpt6.3Astra-high)**.
@@ -239,11 +239,13 @@ python3 -m venv .venv
 
 ### 配置文件位置
 
+首次启动时，BeatBar-Studio 会从旧版 `RhythmBarStudio` 目录导入长期偏好和快捷键。旧工程仍可使用原目录下的皮肤文件。
+
 | 平台 | 路径 |
 |---|---|
-| Windows | `%APPDATA%\RhythmBarStudio\rbar_settings.json` |
-| macOS | `~/Library/Application Support/RhythmBarStudio/rbar_settings.json` |
-| Linux | `~/.config/RhythmBarStudio/rbar_settings.json` |
+| Windows | `%APPDATA%\BeatBar-Studio\rbar_settings.json` |
+| macOS | `~/Library/Application Support/BeatBar-Studio/rbar_settings.json` |
+| Linux | `~/.config/BeatBar-Studio/rbar_settings.json` |
 
 - **长期保留**：FFmpeg 路径、语言、音画延迟校准、打点最小间隔、快捷键和更新偏好（含更新检查状态）。
 - **重启复位**：音量 `85%`、试听速度 `1×`、安全框开启。窗口位置、最近打开列表和上次目录不再跨会话保留。
@@ -251,20 +253,20 @@ python3 -m venv .venv
 
 ### 打包
 
-**Windows**：双击 `build_exe.bat`。生成 `dist\节奏条工作室\`，分发时保留整个目录，不要只复制 EXE。
+**Windows**：双击 `build_exe.bat`。生成 `dist\BeatBar-Studio\`，分发时保留整个目录，不要只复制 EXE。
 
 **macOS**：
 ```bash
 chmod +x build_app.sh && ./build_app.sh
 ```
-生成 `dist/RhythmBarStudio.app` 及按版本和架构命名的 ZIP。脚本使用本地临时签名，未进行 Apple 公证。仅打开你确认来源可信的版本。更多信息见[构建与发布检查清单](devtools/README.md#发布前检查清单)。
+生成 `dist/BeatBar-Studio.app` 及按版本和架构命名的 ZIP。脚本使用本地临时签名，未进行 Apple 公证。仅打开你确认来源可信的版本。更多信息见[构建与发布检查清单](devtools/README.md#发布前检查清单)。
 
 ## 工程、备份与迁移
 
 - **迁移工程**：`.rbarproj` 保存谱面、片段、外观、特效等数据，不内嵌音视频。建议把工程和素材放在同一个项目文件夹中，整体复制，保持相对路径。跨盘符时可能保留绝对路径。导出目标路径不随工程保存。
 - **旧版工程**：可读取内部格式 v1–v4，保存为 v4。对 v1/v2，会恢复旧媒体引用、拆分带声视频，并把全局节拍映射到各音频片段。首次打开旧工程建议「另存为」新文件，确认素材、BPM、长条和统计正常后再决定是否替换原件。遇到更高版本的工程请使用匹配的新版程序。
 - **自动保存**：存在未保存修改时约每 90 秒保存一次。已命名工程的备份与原件同目录，如 `作品.rbarproj.autosave.rbarproj`。重新打开原工程时如有更新的备份，程序会询问是否恢复。恢复后仍需手动保存才能写回原件。未命名工程共用用户主目录下的 `.rbar/autosave.rbarproj`，可手动打开后另存为。
-- **排错**：若出现媒体丢失或解码失败，先检查源文件、FFmpeg 和 FFprobe，再重开工程。Windows 无控制台启动和打包版会将日志写入系统临时目录中的 `rhythmbar.log`；控制台启动时请看终端。反馈问题前可先遮去日志中的个人路径。
+- **排错**：若出现媒体丢失或解码失败，先检查源文件、FFmpeg 和 FFprobe，再重开工程。Windows 无控制台启动和打包版会将日志写入系统临时目录中的 `beatbar-studio.log`；控制台启动时请看终端。反馈问题前可先遮去日志中的个人路径。
 
 ---
 

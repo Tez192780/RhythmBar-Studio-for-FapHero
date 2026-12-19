@@ -41,7 +41,7 @@ if errorlevel 1 (
 )
 
 rem ---------------------------------------------------------------- 启动
-rem 优先无控制台窗口启动（报错信息会写到 %TEMP%\rhythmbar.log）
+rem 优先无控制台窗口启动（报错信息会写到 %TEMP%\beatbar-studio.log）
 set "PYWEXE="
 if exist ".venv\Scripts\pythonw.exe" (
   set "PYWEXE=.venv\Scripts\pythonw.exe"

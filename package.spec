@@ -12,8 +12,12 @@ ucrtbase.dll 是 Windows 10/11 自带的 UCRT，不重复打包；部分安全�
 
 import os
 import runpy
+import sys
 
 ROOT = os.path.dirname(os.path.abspath(SPEC))
+
+sys.path.insert(0, ROOT)
+from rbar import APP_NAME
 
 common = runpy.run_path(os.path.join(ROOT, "devtools", "package_common.py"))
 
@@ -53,7 +57,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="节奏条工作室",
+    name=APP_NAME,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -73,5 +77,5 @@ coll = COLLECT(
     strip=False,
     upx=True,
     upx_exclude=[],
-    name="节奏条工作室",
+    name=APP_NAME,
 )

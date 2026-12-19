@@ -1963,7 +1963,7 @@ class MainWindow(QMainWindow):
         """打开（或定位）崩溃/启动日志，方便用户反馈问题时附上。"""
         import tempfile
 
-        path = os.path.join(tempfile.gettempdir(), "rhythmbar.log")
+        path = os.path.join(tempfile.gettempdir(), "beatbar-studio.log")
         if not os.path.isfile(path):
             QMessageBox.information(
                 self, i18n.tr("打开日志文件"),
