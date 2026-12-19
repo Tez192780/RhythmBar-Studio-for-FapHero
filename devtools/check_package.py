@@ -21,6 +21,8 @@ def launch(binary: Path, folder: Path, project: Path | None = None):
                RBAR_SELFTEST_MS='700', RBAR_SELFTEST_EXPORT='1' if project else '0',
                TEMP=str(folder), TMP=str(folder), TMPDIR=str(folder),
                HOME=str(folder), USERPROFILE=str(folder), APPDATA=str(folder))
+    if sys.platform == 'win32':
+        env['PATH'] = os.path.join(os.environ['SystemRoot'], 'System32')
     args = [str(binary)]
     if project:
         args.append(str(project))
@@ -40,12 +42,22 @@ def verify(binary: Path):
         binary = binary / 'Contents' / 'MacOS' / APP_NAME
     if not binary.is_file():
         raise FileNotFoundError(binary)
-    probe = shutil.which('ffprobe')
-    if not probe or not shutil.which('ffmpeg'):
-        raise RuntimeError('Both ffmpeg and ffprobe must be on PATH for the packaged check')
+    if sys.platform == 'win32':
+        tools = binary.parent / 'ffmpeg' / 'bin'
+        probe = tools / 'ffprobe.exe'
+        for tool in (tools / 'ffmpeg.exe', probe):
+            subprocess.run([tool, '-version'], stdout=subprocess.DEVNULL, check=True, timeout=15)
+    else:
+        probe = shutil.which('ffprobe')
+        if not probe or not shutil.which('ffmpeg'):
+            raise RuntimeError('Both ffmpeg and ffprobe must be on PATH for the packaged check')
     with tempfile.TemporaryDirectory(prefix='rbar-package-') as tmp:
         folder = Path(tmp)
         launch(binary, folder)
+        if sys.platform == 'win32':
+            settings = json.loads((folder / 'rbar_settings.json').read_text('utf8'))
+            if settings['ffmpeg']:
+                raise RuntimeError('Packaged app saved an external FFmpeg path')
         print('PASS cold start and exit', flush=True)
         path = folder / '含空格 sample.rbarproj'
         project = make_demo_project(bars=4)

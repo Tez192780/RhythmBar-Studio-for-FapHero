@@ -35,6 +35,8 @@ python -B -X utf8 devtools/compare_upstream.py <上游克隆目录>
 
 ## 构建与产物验证
 
+Windows x64 的 `package.spec` 调用 `devtools/windows_ffmpeg.py`，从 [GyanD 的版本发布页](https://github.com/GyanD/codexffmpeg/releases/tag/9.1) 获取固定版本的 Essentials 压缩包，并验证 SHA-256。离线构建可预先将 `ffmpeg-9.1-essentials_build.zip` 放进 `build/`。原包中的 `ffmpeg.exe`、`ffprobe.exe`、`LICENSE` 和 `README.txt` 会一同打包到应用目录的 `ffmpeg/` 下。
+
 - Windows：运行 `build_exe.bat`；自动任务设置 `CI=1` 跳过暂停，并检查退出码。`Install Python dependencies.bat` 只安装运行依赖。两个脚本优先使用 `.venv`。
 - macOS：运行 `bash build_app.sh`。脚本创建或使用 `.venv`，生成图标、打包、执行 ad-hoc 签名与校验，再用 `ditto` 创建架构对应的 ZIP。签名校验不是 Apple 公证。
 - 共用配置在 `devtools/package_common.py`；平台入口为 `package.spec`、`package_mac.spec`。不要在包含个人文件的目录中打包：构建会替换同名产物。
@@ -43,7 +45,7 @@ python -B -X utf8 devtools/compare_upstream.py <上游克隆目录>
 python -B -X utf8 devtools/check_package.py
 ```
 
-macOS 用 `.venv/bin/python`。可传入实际的 EXE 或 `.app` 路径。该检查在临时目录内启动两次：第一次冷启动，第二次打开含中文和空格的演示工程并导出 MOV；由外部 FFprobe 校验 QTRLE、320×48、4 帧及 alpha 格式。`RBAR_SELFTEST_MS`、`RBAR_SELFTEST_EXPORT` 仅供自动验证，正常启动不要设置。`RBAR_CONFIG_DIR` 可用于隔离试用配置，会关闭自动更新。
+macOS 用 `.venv/bin/python`。可传入实际的 EXE 或 `.app` 路径。该检查在临时目录内启动两次：第一次冷启动，第二次打开含中文和空格的演示工程并导出 MOV；Windows 自检将应用的 PATH 限制在系统目录，使用随包的 FFprobe 校验 QTRLE、320×48、4 帧及 alpha 格式。`RBAR_SELFTEST_MS`、`RBAR_SELFTEST_EXPORT` 仅供自动验证，正常启动不要设置。`RBAR_CONFIG_DIR` 可用于隔离试用配置，会关闭自动更新。
 
 [GitHub Actions 工作流](../.github/workflows/verify.yml) 在面向 `main` 的 PR、推送 `main` 及手动触发时执行。Windows 分别测试 Python 3.10 + PySide6 6.6.0 + NumPy 1.24.0 和 Python 3.14，后者额外构建并启动 EXE。macOS 构建、验签并启动 APP。工作流只验证，不发布、不上传二进制文件、不创建标签。
 
@@ -54,5 +56,5 @@ macOS 用 `.venv/bin/python`。可传入实际的 EXE 或 `.app` 路径。该检
 - [ ] 用旧版工程副本做打开、另存为、重新打开与自动保存恢复测试；检查相对路径、音符归属、BPM、区间、样式、特效和撤销历史。不要覆盖用户原件。
 - [ ] 在实体设备上验证声卡、延迟、循环、变速、素材切换、长片混音与导出同步。切换中、英、日三种语言，确认按钮、提示和菜单可读，输入内容未被翻译。
 - [ ] 分别验证两平台打包产物。Windows 打包整个 `dist/BeatBar-Studio/` 为 `BeatBar-Studio-v<版本>-win64.zip`；macOS 使用 `BeatBar-Studio-v<版本>-macOS-<架构>.zip`，分别检查实际支持的架构。
-- [ ] 生成 SHA-256 校验值，核对许可证、评分模块声明与 FFmpeg 外置说明。检查压缩包中没有个人工程、配置、素材或日志。
+- [ ] 生成 SHA-256 校验值，核对许可证、评分模块声明和 Windows 包内的 FFmpeg 源码指引。检查压缩包中没有个人工程、配置、素材或日志。
 - [ ] 在发布页草稿中核对版本与下载链接，验证旧版能发现新版、跳过和稍后提醒正常。经维护者确认后再发正式 Release，并保留上一版产物供回退。

@@ -1,42 +1,50 @@
-# BeatBar-Studio
+<h1 align="center">
+  <img src="assets/icon_256.png" width="72" alt=""><br>
+  BeatBar-Studio
+</h1>
+
+<p align="center">
+  <strong>跟着音乐打点，导出可直接叠在视频上的透明节奏条。</strong><br>
+  在同一条时间轴上对齐波形、编排音符、预览判定特效。
+</p>
+
+<p align="center">
+  <a href="https://github.com/Tez192780/BeatBar-Studio/releases/latest"><strong>下载 Windows x64 版</strong></a> ·
+  <a href="#快速上手">快速上手</a> ·
+  <a href="#导出格式">导出格式</a> ·
+  <a href="#快捷键速查">快捷键</a> ·
+  <a href="#环境要求与安装">源码运行</a>
+</p>
+
+![BeatBar-Studio 编辑界面，展示五条音符轨、特效轨、波形与频谱，以及判定点扩散的实时预览](assets/screenshot.png)
+
+<details>
+<summary>开发署名 · Credits</summary>
 
 > 核心代码由 **DeepSeek v4.1flash** 编写，**Claude Code（opus5.5-Extra）** 重构并优化了小部分内容，**Codex（gpt6.3Astra-high）** 完成了大部分重构、底层架构优化及新功能开发。
+
 > Core code by **DeepSeek v4.1flash**; partial refactoring and optimization by **Claude Code (opus5.5-Extra)**; most refactoring, underlying architecture improvements, and new features by **Codex (gpt6.3Astra-high)**.
 
-给视频卡点用的节奏条编辑器：中间判定点、音符从两侧扫向判定线、实时编辑、任意 BPM 变速、导出**背景透明视频**，直接叠到你的视频上层。
+</details>
 
-![界面截图](assets/screenshot.png)
+## 快速上手
 
----
+1. **启动**　从 [Releases](https://github.com/Tez192780/BeatBar-Studio/releases/latest) 下载文件名以 `win64.zip` 结尾的压缩包，完整解压后运行 `BeatBar-Studio.exe`。
+2. **打点**　拖入音频或视频，按 `空格` 播放，跟着鼓点按 `F`。节奏规整的段落也可以先检测 BPM，再框选区间批量铺点。
+3. **调外观**　在「外观」里选菱形或哑铃判定点。双击特效轨添加特效，拖动色条右端调整时长，在下方实时预览。
+4. **导出**　按 `Ctrl+E`，选择 **MOV · QuickTime 动画**。把导出的文件放到剪辑时间线中原视频的上方轨道。
 
-## 目录
-
-- [30 秒上手](#30-秒上手)
-- [核心功能](#核心功能)
-- [快捷键速查](#快捷键速查)
-- [环境要求与安装](#环境要求与安装)
-- [工程、备份与迁移](#工程备份与迁移)
-- [检查更新](#检查更新)
-- [开发、测试与发布](devtools/README.md)
-- [相关项目](#相关项目)
-
----
-
-## 30 秒上手
-
-```
-1. Windows 源码版双击 Start.bat；macOS 源码版按下方安装说明启动
-2. 把音频或视频拖进窗口
-3. 空格播放，跟着音乐按 F 打点 —— 或点「自动检测 BPM」再批量铺点
-4. 右侧面板调外观，时间轴微调位置
-5. Ctrl+E 导出透明视频，拖进剪辑软件放在原视频上层
-```
-
----
+> **版本提示**　带有 `ffmpeg` 文件夹的 Windows 包已内置 FFmpeg 和 FFprobe。使用 **v1.4.0** 时，请启动 `节奏条工作室.exe`，并按[安装说明](#环境要求与安装)准备这两个工具。
 
 ## 核心功能
 
-### 多段媒体（音频 / 视频独立编辑）
+| 想做什么 | 从哪里开始 |
+| --- | --- |
+| 给多段音乐对齐节拍 | [媒体分轨](#多段媒体) · [BPM 变速](#bpm-变速) · [批量铺点](#批量铺点) |
+| 设计自己的节奏条 | [判定点](#判定点) · [外观](#外观) · [特效轨](#特效轨) · [样式包](#样式包) |
+| 复查谱面、交付视频 | [难度评分](#难度评分) · [导出格式](#导出格式) · [工程迁移](#工程备份与迁移) |
+
+### 多段媒体
 
 - 导入视频时自动拆成**视频轨 + 音频轨**，两者默认链接，移动/切分会同步
 - 音频轨和视频轨各自横向拖动，片段之间允许留空
@@ -63,9 +71,10 @@
 
 ### 判定点
 
-**菱形式**：常驻 45° 灰白菱形，音符命中时染色闪烁 + 扩散圈；描边、光晕、小菱形、脉冲等均可调。
-
-**哑铃式**：上下圆点 + 细杆 + 随 Beat 滑动的横胶囊；三种命中反馈（A 浅下沉 / B 深下沉+抖动 / C 微下沉），抖动频率、缓动、空闲行为均独立可调。
+| 样式 | 命中反馈 | 样式参考 |
+| --- | --- | --- |
+| **菱形式** | 菱形随音符染色闪烁，可调描边、光晕、脉冲和扩散圈 | [Lesmaker](https://x.com/lesmakerfh)、[PixelFH](https://x.com/FhPixel) |
+| **哑铃式** | 横向胶囊随节拍上下滑动，支持浅下沉、深下沉加抖动、微下沉三种反馈 | [Fesutora](https://www.iwara.tv/profile/fesutora) |
 
 ### 判定区分段
 
@@ -89,20 +98,20 @@
 
 ### 特效轨
 
-音符行下面多了一行**特效轨**，逻辑和音符轨一样，但放的不是音符，而是「此刻要播一段特效」的时间点：
+特效轨位于音符行下方。每个特效点可以叠加多个效果，分别调整时长、强度和颜色。
 
 - 双击空白处或点击「在播放头新建」，默认添加 **全屏闪白**（200 ms，强度 `0.3`）。新叠加的特效也从 `0.3` 开始。打开旧工程时不会修改已有特效。
 - 按住菱形或色条左右拖动即可移动特效，按住 `Alt` 可临时关闭网格吸附。拖动**色条右端的小竖线**可以改变时长，起点不变；多条叠加特效会按原比例缩放。每次拖动只占一步撤销。
 - 缩得很小时，可在轨道中部拖动菱形，在底部拖动右端手柄。若只想调整其中一条特效，请在右侧「特效」页修改时长。
-- 一个特效点可以**叠加多条特效**，每条单独调时长 / 强度 / 颜色
-- 内置：**全屏闪白**、**判定点扩散**（判定点变白、向两边铺开）、**画面震动**、**发光脉冲**、**横向扫光**
-- 预览与导出视频里的效果完全一致
+- **判定点扩散**从判定点向两侧展开，中心逐渐透出，亮边沿音符下方扫过。还可以叠加全屏闪白、画面震动、发光脉冲或横向扫光。
 
 ### 撤销历史
 
 右侧「历史」页把撤销栈里的每一步列成一条时间线，点任意一行就能跳到那个状态（往前、往后都行），不用反复按 `Ctrl+Z`。
 
-### 样式包 `.rbarstyle`
+### 样式包
+
+样式包使用 `.rbarstyle` 扩展名。
 
 - **音符与判定样式包**：手动保存工程成功后，选择「是」会在工程旁保存同名 `.rbarstyle`，例如 `作品.rbarproj` → `作品.rbarstyle`。同名文件会再次询问，拒绝或写入失败都不影响已保存的工程。自动保存不弹窗。也可以在「外观」页单独保存。
 - **完整样式包**：「文件 → 导出样式包」保留完整外观和节奏条参数，包含皮肤图、底板、水印与统计设置。
@@ -156,7 +165,9 @@
 
 视频先写入目标目录中的临时文件，编码成功后才替换同名成品。导出失败或取消时，旧成品不受影响。成功导出仍会替换同名文件，想保留两版请先改名。
 
-**体积参考（1920×120，3 分钟）**
+<details>
+<summary>查看 3 分钟节奏条的导出体积估算 · 1920 × 120</summary>
+
 
 | 格式 | @30fps | @60fps |
 |---|---:|---:|
@@ -167,11 +178,16 @@
 
 > 60fps → 30fps 体积约减半；1920×120 → 1280×80 再减约 55%。
 
+</details>
+
 ---
 
 ## 快捷键速查
 
-下表是默认键位。`Ctrl+Q` 是量化，不是退出。退出默认没有快捷键；可从「文件」菜单退出或自行绑定。改键后可在「帮助 → 快捷键与用法」查看当前绑定。
+常用操作有 `空格` 播放、`F` 打点、`Ctrl+S` 保存和 `Ctrl+E` 导出。改键后可在「帮助 → 快捷键与用法」查看当前绑定。
+
+<details>
+<summary>展开默认快捷键表</summary>
 
 | 操作 | 快捷键 |
 |---|---|
@@ -205,20 +221,24 @@
 | 导入参考视频 | `Ctrl+Shift+V` |
 | 检查更新 | `Ctrl+U` |
 
+</details>
+
 ---
 
 ## 环境要求与安装
 
-**系统**：Windows 10/11 或 macOS（实际最低系统版本取决于使用的 Python 与 Qt 构建）
+### Windows 便携版
 
-**Python**：3.10+（Windows 安装时勾选 Add to PATH）  
-**FFmpeg 与 FFprobe**：用于导出、媒体解码及轨道探测。建议安装同一发行包，并确认 `ffmpeg -version` 和 `ffprobe -version` 均可执行。
+完整解压后，保留主程序、`_internal` 和 `ffmpeg` 三者的相对位置。可把整个目录移到其他磁盘。内置工具位于 `ffmpeg/bin/`，播放、轨道探测和导出均可离线使用。
 
-- Windows：<https://www.gyan.dev/ffmpeg/builds/>
-- macOS：`brew install ffmpeg`
-- 已安装则自动识别；找不到时在「设置」标签手动指定路径
+若要使用自己的 FFmpeg，在「设置」中选择 `ffmpeg.exe`。清空路径并确认即可恢复自动查找。
 
-源码运行依赖：`PySide6>=6.6`、`numpy>=1.24`。发行包不需要另装 Python，但仍需准备 FFmpeg 与 FFprobe。
+### 源码版与旧版安装
+
+源码版需要 Python 3.10+、PySide6 6.6+ 和 NumPy 1.24+。源码版和旧版发行包使用外部 FFmpeg 与 FFprobe。
+
+- **Windows**　下载 [FFmpeg Essentials](https://www.gyan.dev/ffmpeg/builds/)，解压后把 `bin` 目录加入 `PATH`，或在软件设置中选中该目录下的 `ffmpeg.exe`。请将 `ffprobe.exe` 与它放在一起。
+- **macOS**　运行 `brew install ffmpeg`。系统版本要求取决于 Python 和 Qt 的版本。
 
 ### Windows（推荐用虚拟环境）
 
@@ -253,7 +273,7 @@ python3 -m venv .venv
 
 ### 打包
 
-**Windows**：双击 `build_exe.bat`。生成 `dist\BeatBar-Studio\`，分发时保留整个目录，不要只复制 EXE。
+**Windows x64**　双击 `build_exe.bat`。首次构建时脚本会下载并校验 FFmpeg Essentials，随后复用本地缓存。分发时压缩整个 `dist\BeatBar-Studio\` 目录。内置工具的许可证、源码地址和构建信息见 `ffmpeg/LICENSE` 和 `ffmpeg/README.txt`。
 
 **macOS**：
 ```bash
@@ -284,3 +304,7 @@ chmod +x build_app.sh && ./build_app.sh
 ## 相关项目
 
 - [Beatbar-Score-Tool](https://github.com/Cho907INS/Beatbar-Score-Tool) — 由本仓库维护者开发的独立难度评分工具，可计算 FapHero 谱面的具体难度得分与评级。欢迎 star、试用和反馈；也需要更多真实数据来校准模型参数。
+
+---
+
+[开发与测试](devtools/README.md) · [检查更新](#检查更新) · [反馈问题](https://github.com/Tez192780/BeatBar-Studio/issues)

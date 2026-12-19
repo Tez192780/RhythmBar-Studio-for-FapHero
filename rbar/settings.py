@@ -11,6 +11,7 @@ from PySide6.QtCore import QSettings
 
 from . import APP_NAME
 from .audio import find_ffmpeg
+from .audio.decoder import bundled_ffmpeg
 from .storage import write_json
 
 ORG = "rbar"
@@ -68,7 +69,7 @@ class AppSettings:
         self._s = (QSettings(os.path.join(_config_dir(), "settings.ini"), QSettings.IniFormat)
                    if isolated else QSettings(ORG, LEGACY_APP))
         g = self._s.value
-        self.ffmpeg: str = str(g("ffmpeg", "") or "") or find_ffmpeg()
+        self.ffmpeg: str = str(g("ffmpeg", "") or "")
         self.latency_ms: float = _as_float(g("latency_ms", 0.0), 0.0)
         self.tap_min_ms: float = _as_float(g("tap_min_ms", 90.0), 90.0)
         self.language: str = str(g("language", "zh") or "zh")
@@ -105,6 +106,10 @@ class AppSettings:
             legacy = os.path.join(base, LEGACY_APP, CONFIG_NAME)
             source = legacy if os.path.isfile(legacy) else os.path.join(os.getcwd(), CONFIG_NAME)
         self._load_file(source)
+        if not self.ffmpeg:
+            self.ffmpeg = find_ffmpeg()
+        elif not os.path.isfile(self.ffmpeg):
+            self.ffmpeg = bundled_ffmpeg() or self.ffmpeg
         if not self._error and not os.path.isfile(self.config_path):
             self._save_file()
 
@@ -161,7 +166,8 @@ class AppSettings:
     def _save_file(self) -> bool:
         data = {
             "_comment": "BeatBar-Studio 长期偏好。试听、预览与工程参数不会写入此文件。",
-            "ffmpeg": self.ffmpeg,
+            # 内置工具随软件目录移动，只记录用户选用的外部路径。
+            "ffmpeg": "" if self.ffmpeg == bundled_ffmpeg() else self.ffmpeg,
             "latency_ms": self.latency_ms,
             "tap_min_ms": self.tap_min_ms,
             "language": self.language,

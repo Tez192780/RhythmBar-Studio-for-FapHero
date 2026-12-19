@@ -13,11 +13,13 @@ ucrtbase.dll 是 Windows 10/11 自带的 UCRT，不重复打包；部分安全�
 import os
 import runpy
 import sys
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.abspath(SPEC))
 
 sys.path.insert(0, ROOT)
 from rbar import APP_NAME
+from devtools.windows_ffmpeg import bundle_ffmpeg
 
 common = runpy.run_path(os.path.join(ROOT, "devtools", "package_common.py"))
 
@@ -79,3 +81,6 @@ coll = COLLECT(
     upx_exclude=[],
     name=APP_NAME,
 )
+
+# Keep the independent command-line tools outside PyInstaller's DLL processing.
+bundle_ffmpeg(Path(ROOT) / "build", Path(DISTPATH) / APP_NAME)

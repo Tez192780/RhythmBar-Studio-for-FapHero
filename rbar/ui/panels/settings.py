@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QLabel,
     QLineEdit, QPushButton, QVBoxLayout, QWidget,
 )
-from ...audio import FFMPEG_NAME
+from ...audio import FFMPEG_NAME, find_ffmpeg
 from ...doc import Doc
 from ...i18n import tr, trf
 from ..widgets import FloatSlider, _scroll, _row
@@ -124,7 +124,8 @@ class SettingsPanel(QWidget):
             return
         s = self.settings
         previous = (s.ffmpeg, s.latency_ms, s.tap_min_ms, s.check_updates)
-        s.ffmpeg = self.ed_ffmpeg.text().strip()
+        s.ffmpeg = self.ed_ffmpeg.text().strip() or find_ffmpeg()
+        self.ed_ffmpeg.setText(s.ffmpeg)
         s.latency_ms = self.sl_latency.value()
         s.volume = self.sl_volume.value()
         s.rate = float(self.cb_rate.currentData())

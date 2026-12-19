@@ -26,7 +26,9 @@ if errorlevel 1 goto :failed
 if errorlevel 1 goto :failed
 if not exist "dist\BeatBar-Studio\BeatBar-Studio.exe" goto :failed
 echo.
-echo 完成后在 dist\BeatBar-Studio\ 里。ffmpeg.exe 需要另外准备（放同目录或加进 PATH）。
+if not exist "dist\BeatBar-Studio\ffmpeg\bin\ffmpeg.exe" goto :failed
+if not exist "dist\BeatBar-Studio\ffmpeg\bin\ffprobe.exe" goto :failed
+echo 已生成 dist\BeatBar-Studio\，内含 FFmpeg 和 FFprobe。
 if not defined CI pause
 
 exit /b 0

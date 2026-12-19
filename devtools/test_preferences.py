@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 from rbar import stylepack
+from rbar.audio import find_ffmpeg, find_ffprobe
 from rbar.model import EffectCue, EffectSpec, Note, Project, StatSegment
 from rbar.settings import AppSettings, CONFIG_NAME
 from rbar.theme import JudgeSegment, NoteStyle
@@ -70,6 +71,30 @@ class PreferencesTest(unittest.TestCase):
         window.silent = True
         window.new_project()
         self.assertEqual(window.doc.project.to_dict(), Project().to_dict())
+
+    def test_portable_media_tools(self):
+        app_dir = self.root / '解压目录'
+        tools = app_dir / 'ffmpeg' / 'bin'
+        tools.mkdir(parents=True)
+        encoder = tools / 'ffmpeg.exe'
+        probe = tools / 'ffprobe.exe'
+        encoder.touch()
+        probe.touch()
+        custom = self.root / 'custom.exe'
+        custom.touch()
+        with patch.object(sys, 'frozen', True, create=True), patch.object(sys, 'platform', 'win32'), \
+                patch.object(sys, 'executable', str(app_dir / 'BeatBar-Studio.exe')):
+            self.assertEqual(find_ffmpeg(), str(encoder))
+            self.assertEqual(find_ffprobe(), str(probe))
+            prefs = AppSettings()
+            self.assertEqual(prefs.ffmpeg, str(encoder))
+            self.assertEqual(json.loads(Path(prefs.config_path).read_text('utf8'))['ffmpeg'], '')
+            prefs.ffmpeg = str(custom)
+            self.assertTrue(prefs.save())
+            self.assertEqual(AppSettings().ffmpeg, str(custom))
+            self.assertEqual(find_ffprobe(str(custom)), str(probe))
+            custom.unlink()
+            self.assertEqual(AppSettings().ffmpeg, str(encoder))
 
     def test_renamed_app_imports_legacy_preferences_once(self):
         old = self.root / 'RhythmBarStudio' / CONFIG_NAME

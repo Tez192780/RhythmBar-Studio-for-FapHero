@@ -17,7 +17,19 @@ FFMPEG_NAME = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
 
 
 # --------------------------------------------------------------------- ffmpeg
+def bundled_ffmpeg() -> str:
+    """Resolve again on each launch so a portable build can move between drives."""
+    if not getattr(sys, "frozen", False) or sys.platform != "win32":
+        return ""
+    folder = os.path.join(os.path.dirname(sys.executable), "ffmpeg", "bin")
+    binary = os.path.join(folder, "ffmpeg.exe")
+    return binary if os.path.isfile(binary) else ""
+
+
 def find_ffmpeg() -> str:
+    bundled = bundled_ffmpeg()
+    if bundled:
+        return bundled
     found = shutil.which("ffmpeg")
     if found:
         return found
@@ -53,6 +65,11 @@ def find_ffprobe(ffmpeg: str = "") -> str:
         p = os.path.join(os.path.dirname(ff), probe)
         if os.path.isfile(p):
             return p
+    bundled = bundled_ffmpeg()
+    if bundled:
+        probe = os.path.join(os.path.dirname(bundled), "ffprobe.exe")
+        if os.path.isfile(probe):
+            return probe
     return shutil.which("ffprobe") or ""
 
 
