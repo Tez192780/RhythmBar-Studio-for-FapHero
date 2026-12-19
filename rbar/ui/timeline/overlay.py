@@ -33,7 +33,7 @@ class OverlayPainting:
                 x, end = self.ms_to_x(cue.t), self.ms_to_x(cue.t + spec.dur_ms)
                 if end < GUTTER - 6 or x > w + 8:
                     continue
-                active = i == state.selected_effect and j == state.selected_spec
+                active = state.effect_selected(i, j)
                 color = QColor("#ffd166" if active else colors[(row + self._fx_offset) % len(colors)])
                 fill = QColor(color)
                 fill.setAlpha(62 if active else 34)

@@ -20,6 +20,7 @@ class EditorState:
     current_lane: int = 0            # 当前绘制的行
     selected_effect: int = -1         # 选中的特效点序号（-1 = 无）
     selected_spec: int = -1           # 当前特效点内的单条特效
+    extra_effects: set[tuple[int, int]] = field(default_factory=set)
     selected_clip_id: str = ""        # 选中的媒体片段（BPM/偏移/切分目标）
     tool: str = "select"             # select = 选择/拖拽；draw = 放置音符；range = 框选区间
     loop_on: bool = False
@@ -41,6 +42,14 @@ class EditorState:
     fill_beats: float = 0.25
     fill_ms: float = 125.0
     fill_alt: bool = False
+
+    def select_effects(self, items) -> None:
+        chosen = iter(items)
+        self.selected_effect, self.selected_spec = next(chosen, (-1, -1))
+        self.extra_effects = set(chosen)
+
+    def effect_selected(self, cue: int, spec: int) -> bool:
+        return (cue, spec) == (self.selected_effect, self.selected_spec) or (cue, spec) in self.extra_effects
 
     # ------------------------------------------------------------ 区间选择
     def has_range(self) -> bool:
@@ -94,6 +103,7 @@ class Doc(QObject):
         if "effect_index" in snap:
             self.state.selected_effect = snap["effect_index"]
         if "effects" in snap:
+            self.state.extra_effects.clear()
             self.state.selected_spec = snap.get("spec_index", self.state.selected_spec)
             if not 0 <= self.state.selected_effect < len(self.project.effects):
                 self.state.selected_effect = self.state.selected_spec = -1
@@ -222,6 +232,8 @@ class Doc(QObject):
     # ------------------------------------------------------------- 选择
     def set_selection(self, notes) -> None:
         new = set(notes)
+        if new:
+            self.state.select_effects(())
         if new == self.selection:
             return
         self.selection = new

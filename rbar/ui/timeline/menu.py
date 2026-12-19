@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QMenu
 from ...core import notes, tempo
 from ...i18n import tr, trf
 from ...model import Note
-from .constants import BPM_H, fmt_time
+from .constants import BPM_H, GUTTER, fmt_time
 
 
 class TimelineMenu:
@@ -47,6 +47,20 @@ class TimelineMenu:
         chart = self.doc.project.chart
         st = self.doc.state
         menu = QMenu(self)
+        if self.is_fx_row(pos.y()) and pos.x() >= GUTTER:
+            i, j, _ = self._fx_target(pos)
+            if i >= 0 and not st.effect_selected(i, j):
+                self.doc.clear_selection()
+                st.select_effects([(i, j)])
+                self.effectSelected.emit(i)
+                self.update()
+            if st.selected_effect >= 0:
+                menu.addAction(self._command_text("复制", "a_copy"), self._copy)
+            if self._clipboard_effects:
+                menu.addAction(self._command_text("粘贴到这里", "a_paste"), lambda: self._paste_at(pos))
+            if not menu.isEmpty():
+                menu.exec(self.mapToGlobal(pos))
+            return
         clip_hit = self._clip_at_pos(pos)
         if clip_hit is not None:
             self._select_clip(clip_hit)
@@ -124,9 +138,11 @@ class TimelineMenu:
         row = self.row_at(pos.y()) if self._rows_top() <= pos.y() < self._rows_bottom() else -1
         self.pasteRequested.emit(ms, row)
 
-    def set_clipboard_state(self, has_clip: bool) -> None:
+    def set_clipboard_state(self, has_clip: bool, *, effects: bool = False) -> None:
         """由主窗口告知剪贴板有没有内容（右键菜单据此决定是否显示"粘贴"）。"""
         self._clipboard_has = bool(has_clip)
+        self._clipboard_effects = effects
+
     def _set_type(self, key: str) -> None:
         notes.set_type(self.doc, key)
         self.notesChanged.emit()

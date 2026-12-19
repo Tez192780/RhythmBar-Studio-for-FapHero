@@ -1,10 +1,12 @@
 r"""验证 Ctrl+C / Ctrl+V 快捷键实装（离屏，真实按键事件）。
 
-检查四件事：
+检查项目：
   1. 菜单 QAction 上确实绑定了 Ctrl+C / Ctrl+V；
   2. 真正按下 Ctrl+C 会把选中音符放进内部剪贴板；
   3. 真正按下 Ctrl+V 会在时间轴鼠标位置粘贴，音符数按数量增加；
   4. 焦点在输入框时 Ctrl+C / Ctrl+V 不被抢（不会误复制音符、不会误粘贴音符）。
+
+  5. 特效轨框选、复制粘贴及单步撤销。
 
 用法：
     .\.venv\Scripts\python.exe devtools\test_shortcuts.py
@@ -24,12 +26,12 @@ sys.path.insert(0, ROOT)
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_LOGGING_RULES", "qt.multimedia.*=false")
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtGui import QKeySequence  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLineEdit  # noqa: E402
 
-from rbar.model import Note  # noqa: E402
+from rbar.model import EffectCue, EffectSpec, Note  # noqa: E402
 from rbar.settings import AppSettings  # noqa: E402
 from rbar.ui.mainwindow import MainWindow  # noqa: E402
 
@@ -40,6 +42,39 @@ def check(name: str, ok: bool, detail: str = "") -> None:
     print(f"[{' OK ' if ok else 'FAIL'}] {name}" + (f" -> {detail}" if detail else ""), flush=True)
     if not ok:
         failures.append(name)
+
+
+def check_effects(app: QApplication, win: MainWindow) -> None:
+    tl, doc = win.timeline, win.doc
+    project = doc.project
+    project.effects = [EffectCue(400, [EffectSpec('flash', 220), EffectSpec('burst', 530, .7, '#59ccff')]),
+                       EffectCue(1200, [EffectSpec('stripe', 310)])]
+    project.sort_effects()
+    doc.state.view_t0, doc.state.px_per_ms = 0, .2
+    tl.setFocus()
+    app.processEvents()
+    top = round(tl._fx_top())
+
+    def point(ms, offset):
+        return QPoint(round(tl.ms_to_x(ms)), top + offset)
+
+    QTest.mousePress(tl, Qt.LeftButton, Qt.NoModifier, point(1600, 23))
+    QTest.mouseMove(tl, point(300, 4))
+    QTest.mouseRelease(tl, Qt.LeftButton, Qt.NoModifier, point(300, 4))
+    QTest.keyClick(tl, Qt.Key_C, Qt.ControlModifier)
+    QTest.mouseMove(tl, point(1800, 15))
+    QTest.keyClick(tl, Qt.Key_V, Qt.ControlModifier)
+    added = project.effects[2:]
+    check('特效反向框选并粘贴保留间隔和行范围',
+          [(c.t, [s.kind for s in c.specs]) for c in added] == [(1800, ['flash']), (2600, ['stripe'])])
+    doc.undo()
+    check('粘贴多条特效只需一步撤销', len(project.effects) == 2)
+    QTest.mouseClick(tl, Qt.LeftButton, Qt.NoModifier, point(520, 45))
+    QTest.keyClick(tl, Qt.Key_C, Qt.ControlModifier)
+    tl._paste_at(point(0, 45))
+    check('单独复制叠加特效至零点，保留时长、强度与配色',
+          project.effects[0].t == 0 and project.effects[0].specs[0].to_dict() ==
+          EffectSpec('burst', 530, .7, '#59ccff').to_dict())
 
 
 def run_checks(app: QApplication, win: MainWindow) -> None:
@@ -122,6 +157,7 @@ def main() -> int:
     QTest.qWait(200)
     try:
         run_checks(app, win)
+        check_effects(app, win)
     except Exception:
         # 任何异常都要先收掉音频线程，否则 QThread 在析构时会让进程 abort
         failures.append("检查过程抛出异常")

@@ -278,6 +278,20 @@ class TimelineLayout:
                 return i, j, "body"
         return -1, -1, ""
 
+    def _effects_in_rect(self, rect):
+        lanes = self._fx_lanes()[self._fx_offset:self._fx_offset + self._fx_capacity()]
+        top = self._fx_top()
+        for row, items in enumerate(lanes):
+            y = top + row * FX_H
+            if rect.bottom() < y + 2 or rect.top() > y + FX_H - 2:
+                continue
+            for i, j in items:
+                cue = self.doc.project.effects[i]
+                left = self.ms_to_x(cue.t)
+                right = self.ms_to_x(cue.t + cue.specs[j].dur_ms)
+                if left - 5 <= rect.right() and right + 2 >= max(GUTTER, rect.left()):
+                    yield i, j
+
     def _fx_hit(self, pos: QPoint) -> tuple[int, bool]:
         index, _, part = self._fx_target(pos)
         return index, part == "tail"

@@ -97,9 +97,10 @@ class TimelineWidget(
         self._paint_anchor = 0.0
         self._paint_count = 0
         self._range_anchor = 0.0
-        self._mouse_ms = 0.0            # 鼠标在时间轴上的时间/行（粘贴用）
+        self._mouse_ms = None            # 鼠标在时间轴上的时间/行（粘贴用）
         self._mouse_row = -1
         self._clipboard_has = False
+        self._clipboard_effects = False
         self._drag_orig: dict[int, tuple[float, int, float]] = {}
         self._rubber: QRect | None = None
         if sys.platform == "darwin":

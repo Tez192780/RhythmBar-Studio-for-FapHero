@@ -175,16 +175,18 @@ class EffectPanel(QWidget):
     def _highlight_spec(self) -> None:
         for i in range(self.spec_box.count()):
             box = self.spec_box.itemAt(i).widget()
-            border = "#ffd166" if i == self.doc.state.selected_spec else "#333a42"
+            state = self.doc.state
+            border = "#ffd166" if state.effect_selected(state.selected_effect, i) else "#333a42"
             box.setStyleSheet(f"QGroupBox {{ margin-top:0; padding-top:0; border:1px solid {border}; }}")
 
     def eventFilter(self, obj, event):
         if not self._loading and event.type() in (QEvent.MouseButtonPress, QEvent.FocusIn):
             index = obj.property("specIndex")
-            if index is not None and index != self.doc.state.selected_spec:
-                self.doc.state.selected_spec = index
+            if index is not None and (index != self.doc.state.selected_spec or self.doc.state.extra_effects):
+                self.doc.state.select_effects([(self.doc.state.selected_effect, index)])
                 self.doc.clear_selection()
                 self._highlight_spec()
+                self._refresh_title()
                 self.specSelected.emit()
         return super().eventFilter(obj, event)
 
@@ -196,6 +198,9 @@ class EffectPanel(QWidget):
             self.lbl_title.setText(
                 trf("未选中特效点（工程里共 {n} 个）。双击时间轴「特效轨」空白处新建。",
                     n=len(cues)))
+            return
+        if self.doc.state.extra_effects:
+            self.lbl_title.setText(trf("已选中 {n} 条特效", n=len(self.doc.state.extra_effects) + 1))
             return
         self.lbl_title.setText(
             trf("特效点 #{i} @ {t:.2f}s · {n} 条特效",
@@ -264,6 +269,7 @@ class EffectPanel(QWidget):
         cue.t = float(self.sp_t.value())
         self.doc.project.sort_effects()
         self.doc.state.selected_effect = self.doc.project.effects.index(cue)
+        self.doc.state.extra_effects.clear()
         self._live()
 
     def _set_spec(self, spec, attr: str, value, one_shot: bool = False) -> None:
@@ -300,7 +306,7 @@ class EffectPanel(QWidget):
         self.finish_edit()
         before = self.doc.effect_snapshot()
         cue.specs.append(spec)
-        self.doc.state.selected_spec = len(cue.specs) - 1
+        self.doc.state.select_effects([(self.doc.state.selected_effect, len(cue.specs) - 1)])
         self.doc.commit_external("添加特效", before)
         self.sync()
         self.specSelected.emit()
@@ -314,7 +320,7 @@ class EffectPanel(QWidget):
         before = self.doc.effect_snapshot()
         index = cue.specs.index(spec)
         cue.specs.remove(spec)
-        self.doc.state.selected_spec = min(index, len(cue.specs) - 1)
+        self.doc.state.select_effects([(self.doc.state.selected_effect, min(index, len(cue.specs) - 1))])
         self.doc.commit_external("移除特效", before)
         self.sync()
         self.specSelected.emit()
@@ -337,7 +343,7 @@ class EffectPanel(QWidget):
         self.finish_edit()
         before = self.doc.effect_snapshot()
         self.doc.project.effects.remove(cue)
-        self.doc.state.selected_effect = self.doc.state.selected_spec = -1
+        self.doc.state.select_effects(())
         self.doc.commit_external("删除特效点", before)
         self.sync()
         self.changed.emit()
@@ -352,8 +358,7 @@ class EffectPanel(QWidget):
         self.doc.clear_selection()
         self.doc.project.effects.append(cue)
         self.doc.project.sort_effects()
-        self.doc.state.selected_effect = self.doc.project.effects.index(cue)
-        self.doc.state.selected_spec = 0
+        self.doc.state.select_effects([(self.doc.project.effects.index(cue), 0)])
         self.doc.commit_external("新建特效点", before)
         self.sync()
         self.specSelected.emit()

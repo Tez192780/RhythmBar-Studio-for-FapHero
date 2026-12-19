@@ -16,6 +16,7 @@ class TimelineInteraction:
         self._mode = ""
         self._anchor = self._hover = self._rubber = self._clip_drag = None
         self._effect_drag = None
+        self._mouse_ms = None
         self._fx_offset = 0
         self._fx_key = None
         self._painted_notes = []
@@ -187,6 +188,7 @@ class TimelineInteraction:
         pos = ev.position().toPoint()
         st = self.doc.state
         self.setFocus(Qt.MouseFocusReason)
+        self._mouse_ms = max(0.0, self.x_to_ms(pos.x()))
         if ev.button() == Qt.MiddleButton:
             self._mode = "pan"
             self._press_pos = pos
@@ -194,7 +196,7 @@ class TimelineInteraction:
             self.setCursor(Qt.ClosedHandCursor)
             return
         if not self.is_fx_row(pos.y()) and st.selected_effect >= 0:
-            st.selected_effect = st.selected_spec = -1
+            st.select_effects(())
             self.effectSelected.emit(-1)
         if ev.button() == Qt.RightButton:
             self._open_context_menu(pos)
@@ -215,25 +217,26 @@ class TimelineInteraction:
             self.seekRequested.emit(ms)
             return
         if self.is_fx_row(pos.y()):
-            # 特效轨：左键选中特效点（右侧自动切到特效设置），空白处只是移动播放头
+            # 空白处单击定位，拖动框选。Shift 可以从已有色条上开始框选。
             if pos.x() < GUTTER:
                 return
             if ev.button() == Qt.LeftButton:
                 idx, spec_index, part = self._fx_target(pos)
                 resize = part == "tail"
                 self.doc.clear_selection()
-                st.selected_effect, st.selected_spec = idx, spec_index
-                if idx >= 0 and idx < len(self.doc.project.effects):
+                self._press_pos = pos
+                if idx < 0 or ev.modifiers() & Qt.ShiftModifier:
+                    st.select_effects(())
+                    self._mode = "fx_rubber"
+                    self._rubber = QRect(pos, pos)
+                else:
+                    st.select_effects([(idx, spec_index)])
                     self.effectDragStarted.emit()
-                    self._press_pos = pos
                     self._mode = "effect"
                     self._effect_drag = EffectDrag(self.doc, resize, single=part == "body")
                     self.setCursor(Qt.SizeHorCursor if resize else Qt.ClosedHandCursor)
                     self.seekRequested.emit(self._effect_drag.start)
-                else:
-                    self._mode = "scrub"
-                    self.seekRequested.emit(max(0.0, self.x_to_ms(pos.x())))
-                self.effectSelected.emit(idx)
+                self.effectSelected.emit(st.selected_effect)
                 self.update()
             return
         if pos.y() < BPM_H + RULER_H or pos.y() >= self._rows_bottom():
@@ -352,8 +355,10 @@ class TimelineInteraction:
             self.notesChanged.emit()
             self.update()
             return
-        if self._mode == "rubber" and self._rubber is not None:
+        if self._mode in ("rubber", "fx_rubber") and self._rubber is not None:
             self._rubber = QRect(self._press_pos, pos).normalized()
+            if self._mode == "fx_rubber":
+                st.select_effects(self._effects_in_rect(self._rubber))
             self.update()
             return
         if self._mode == "drag" and self._anchor is not None:
@@ -414,6 +419,18 @@ class TimelineInteraction:
         if mode == "clip":
             self._finish_clip_drag()
             return
+        if mode == "fx_rubber":
+            end = ev.position().toPoint()
+            self._rubber = None
+            if (end - self._press_pos).manhattanLength() < 4:
+                self.doc.state.select_effects(())
+                self.seekRequested.emit(max(0.0, self.x_to_ms(end.x())))
+            else:
+                rect = QRect(self._press_pos, end).normalized()
+                self.doc.state.select_effects(self._effects_in_rect(rect))
+            self.effectSelected.emit(self.doc.state.selected_effect)
+            self.update()
+            return
         if mode == "rubber" and self._rubber is not None:
             r = self._rubber
             picked = []
@@ -468,8 +485,7 @@ class TimelineInteraction:
         if self.is_fx_row(pos.y()) and pos.x() >= GUTTER:
             idx, spec_index, _ = self._fx_target(pos)
             if idx >= 0:
-                self.doc.state.selected_effect = idx
-                self.doc.state.selected_spec = spec_index
+                self.doc.state.select_effects([(idx, spec_index)])
                 self.effectSelected.emit(idx)
             else:
                 self.effectCreateRequested.emit(max(0.0, self.snap(self.x_to_ms(pos.x()))))

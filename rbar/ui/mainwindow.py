@@ -37,7 +37,7 @@ from .. import APP_NAME, __version__
 from .. import i18n
 from .. import shortcuts, stylepack
 from ..audio import DEFAULT_SR, AudioEngine, FFMPEG_NAME
-from ..core import clips, notes, tempo
+from ..core import clips, effects, notes, tempo
 from ..doc import Doc
 from ..exporter import (check_output_writable, compute_range, estimate_size_mb,
                         export_still)
@@ -1138,12 +1138,24 @@ class MainWindow(QMainWindow):
     def delete_selection(self) -> None:
         if self.doc.selection:
             self.timeline.delete_selected()
+        elif self.doc.state.extra_effects:
+            self.panel_effect.finish_edit()
+            effects.remove_selected(self.doc)
         elif self.doc.state.selected_effect >= 0:
             self.panel_effect.delete_selected_spec()
         elif self._selected_clip() is not None:
             self.delete_selected_clip()
 
     def copy_notes(self) -> None:
+        if self.doc.state.selected_effect >= 0 and not self.doc.selection:
+            self.panel_effect.finish_edit()
+            items = effects.copy_selected(self.doc)
+            if items:
+                self._clipboard = items
+                self.timeline.set_clipboard_state(True, effects=True)
+                count = sum(len(item["specs"]) for item in items)
+                self.statusBar().showMessage(i18n.trf("已复制 {n} 条特效", n=count), 2000)
+            return
         sel = sorted(self.doc.selection, key=lambda n: n.t)
         if not sel:
             return
@@ -1162,10 +1174,18 @@ class MainWindow(QMainWindow):
             return
         if at_ms is None:
             tl = self.timeline
-            at_ms = getattr(tl, "_mouse_ms", None) or self.position_ms
+            at_ms = tl._mouse_ms if tl._mouse_ms is not None else self.position_ms
             if at_row is None:
                 r = getattr(tl, "_mouse_row", -1)
                 at_row = None if r < 0 else r
+        if "specs" in self._clipboard[0]:
+            self.panel_effect.finish_edit()
+            effects.paste(self.doc, self._clipboard, at_ms)
+            self._on_effect_selected(self.doc.state.selected_effect)
+            self.timeline.reveal_effect()
+            count = len(self.doc.state.extra_effects) + 1
+            self.statusBar().showMessage(i18n.trf("已粘贴 {n} 条特效", n=count), 2000)
+            return
         count = notes.paste(self.doc, self._clipboard, self._clip_anchor, at_ms, at_row)
         if not count:
             self.statusBar().showMessage(i18n.tr("空档不能粘贴：目标位置没有音频片段"), 2000)
@@ -1942,6 +1962,7 @@ class MainWindow(QMainWindow):
             "【特效轨】\n"
             "  双击空白处新建特效点，默认全屏闪白，强度 1.0。拖菱形移动整组，拖色条移动单条，Alt 临时关闭吸附。\n"
             "  点击色条选中单条特效，拖动各自的右端手柄独立调节时长。\n"
+            "  拖动特效轨空白处框选，Ctrl+C 复制，Ctrl+V 粘贴到鼠标处。\n"
             "  一个特效点可以叠多条特效：全屏闪白 / 判定点扩散 / 画面震动 / 发光脉冲 / 横向扫光，\n"
             "  每条都能单独调时长、强度、颜色。预览和导出视频里效果一致。\n\n"
             "【撤销历史】\n"

@@ -9,6 +9,41 @@ if TYPE_CHECKING:
     from ..doc import Doc
 
 
+def copy_selected(doc: Doc) -> list[dict]:
+    """Keep simultaneous effects grouped, including only selected members of each cue."""
+    items = []
+    for i, cue in enumerate(doc.project.effects):
+        specs = [spec.to_dict() for j, spec in enumerate(cue.specs) if doc.state.effect_selected(i, j)]
+        if specs:
+            items.append({"t": cue.t, "specs": specs})
+    return sorted(items, key=lambda item: item["t"])
+
+
+def paste(doc: Doc, items: list[dict], at_ms: float) -> None:
+    before = doc.effect_snapshot()
+    anchor = items[0]["t"]
+    added = []
+    for item in items:
+        cue = EffectCue.from_dict(item)
+        cue.t = max(0.0, at_ms) + (item["t"] - anchor)
+        added.append(cue)
+    doc.project.effects.extend(added)
+    doc.project.sort_effects()
+    doc.clear_selection()
+    indices = {cue: i for i, cue in enumerate(doc.project.effects)}
+    doc.state.select_effects((indices[cue], j) for cue in added for j in range(len(cue.specs)))
+    doc.commit_external("粘贴特效", before)
+
+
+def remove_selected(doc: Doc) -> None:
+    before = doc.effect_snapshot()
+    for i, cue in enumerate(doc.project.effects):
+        cue.specs = [spec for j, spec in enumerate(cue.specs) if not doc.state.effect_selected(i, j)]
+    doc.project.effects[:] = [cue for cue in doc.project.effects if cue.specs]
+    doc.state.select_effects(())
+    doc.commit_external("删除选中特效", before)
+
+
 class EffectDrag:
     def __init__(self, doc: Doc, resize: bool, *, single: bool = False):
         self.doc = doc
